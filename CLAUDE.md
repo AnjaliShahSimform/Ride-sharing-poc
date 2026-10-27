@@ -24,8 +24,14 @@ never overlap. Filters (AND-combined, validated in `admin.schemas.ts`): users
 `YYYY-MM-DD` read as **IST calendar days**, both ends inclusive
 (`lib/rideTime.ts`'s `istDayStart`/`istDayEndExclusive`); an inverted range or
 an impossible date is a 400. `/users` never returns `passwordHash`; `/rides`
-returns every ride with a nested `driver`. On the
-frontend, `Layout.tsx` shows the "Users" / "All rides" / "Vehicle review" /
+returns every ride with a nested `driver` and a `bookedCount` (its `CONFIRMED`
+bookings). `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
+that ride's bookings, confirmed *and* cancelled, each with the rider's full contact
+(`name`, `email`, `phone`), `costShare` and `createdAt`/`cancelledAt`. On the
+frontend, `Layout.tsx` widens its container to `max-w-7xl` on `/admin/*` paths (every
+other page stays `max-w-3xl`), and `AdminRidesPage` shows a "N booked" button per
+ride that expands an inline rider table (`components/admin/RideBookingsPanel.tsx`,
+one ride open at a time, fetched on expand). `Layout.tsx` shows the "Users" / "All rides" / "Vehicle review" /
 "Audit log" nav links only when `roles` includes `ADMIN`. Admin list pages share
 `hooks/useListParams.ts` (page, page size and filters live in the **URL query
 string**, so views survive refresh and can be linked; changing a filter resets to

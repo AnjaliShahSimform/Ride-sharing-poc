@@ -1,10 +1,12 @@
+import { Fragment, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { apiFetch } from "../../lib/api";
 import { useClampPage, useListParams, type Paged } from "../../hooks/useListParams";
 import { DateRangeFilter, FilterBar, SearchFilter, SelectFilter } from "../../components/admin/FilterBar";
 import { EmptyRow, ListError, ListLoading } from "../../components/admin/ListMessages";
 import { Pagination } from "../../components/admin/Pagination";
-import { formatVehicle, type VehicleSummary } from "../../lib/vehicleTypes";
+import { RideBookingsPanel } from "../../components/admin/RideBookingsPanel";
+import type { VehicleSummary } from "../../lib/vehicleTypes";
 
 interface AdminRide {
   id: string;
@@ -16,6 +18,7 @@ interface AdminRide {
   seatsAvailable: number;
   estimatedCost: string;
   driver: { id: string; name: string; email: string };
+  bookedCount: number;
   vehicle?: VehicleSummary | null;
 }
 
@@ -30,6 +33,8 @@ const FILTER_KEYS = ["status", "q", "departureFrom", "departureTo"] as const;
 export function AdminRidesPage() {
   const list = useListParams(FILTER_KEYS);
   const { filters } = list;
+  // One ride's rider list open at a time.
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const { data, isLoading, isError, error, isFetching } = useQuery<Paged<AdminRide>>({
     queryKey: ["admin", "rides", list.query],
@@ -84,29 +89,66 @@ export function AdminRidesPage() {
               <th className="px-4 py-3">Seats</th>
               <th className="px-4 py-3">Cost</th>
               <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3">Riders</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {data?.items.length === 0 && <EmptyRow colSpan={7} what="rides" hasFilters={list.hasFilters} />}
-            {data?.items.map((ride) => (
-              <tr key={ride.id}>
-                <td className="px-4 py-3 font-medium text-gray-900">
-                  {ride.originLabel} → {ride.destLabel}
-                </td>
-                <td className="px-4 py-3 text-gray-600">{ride.driver.name}</td>
-                <td className="px-4 py-3 text-gray-600">{ride.vehicle ? formatVehicle(ride.vehicle) : "—"}</td>
-                <td className="px-4 py-3 text-gray-500">{new Date(ride.departureTime).toLocaleString()}</td>
-                <td className="px-4 py-3 text-gray-600">
-                  {ride.seatsAvailable}/{ride.totalSeats}
-                </td>
-                <td className="px-4 py-3 text-gray-600">₹{ride.estimatedCost}</td>
-                <td className="px-4 py-3">
-                  <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass[ride.status]}`}>
-                    {ride.status}
-                  </span>
-                </td>
-              </tr>
-            ))}
+            {data?.items.length === 0 && <EmptyRow colSpan={8} what="rides" hasFilters={list.hasFilters} />}
+            {data?.items.map((ride) => {
+              const expanded = expandedId === ride.id;
+              return (
+                <Fragment key={ride.id}>
+                  <tr>
+                    <td className="px-4 py-3 font-medium text-gray-900">
+                      {ride.originLabel} → {ride.destLabel}
+                    </td>
+                    <td className="px-4 py-3 text-gray-600">{ride.driver.name}</td>
+                    <td className="px-4 py-3 text-gray-600">
+                      {ride.vehicle ? (
+                        <>
+                          <div>
+                            {ride.vehicle.colour} {ride.vehicle.make} {ride.vehicle.model}
+                          </div>
+                          <div className="text-xs text-gray-500">{ride.vehicle.plate}</div>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-gray-500">{new Date(ride.departureTime).toLocaleString()}</td>
+                    <td className="px-4 py-3 text-gray-600">
+                      {ride.seatsAvailable}/{ride.totalSeats}
+                    </td>
+                    <td className="px-4 py-3 text-gray-600">₹{ride.estimatedCost}</td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass[ride.status]}`}>
+                        {ride.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedId(expanded ? null : ride.id)}
+                        className="flex items-center gap-1 whitespace-nowrap text-blue-600 hover:underline"
+                      >
+                        {ride.bookedCount} booked
+                        <span aria-hidden="true" className="text-xs">
+                          {expanded ? "▾" : "▸"}
+                        </span>
+                      </button>
+                    </td>
+                  </tr>
+                  {expanded && (
+                    <tr>
+                      <td colSpan={8} className="bg-gray-50 px-4 py-3">
+                        <RideBookingsPanel rideId={ride.id} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
