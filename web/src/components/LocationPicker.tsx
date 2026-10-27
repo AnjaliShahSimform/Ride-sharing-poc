@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { searchPhoton } from "../lib/photon";
+import { addRecentPlace, getRecentPlaces } from "../lib/recentPlaces";
 
 export interface LocationValue {
   label: string;
@@ -13,36 +15,41 @@ interface LocationPickerProps {
   lngValue: string;
   onChange: (next: LocationValue) => void;
   required?: boolean;
+  // Opt-in extras (the search page turns them on; the post/edit-ride forms
+  // keep the plain picker).
+  showCurrentLocation?: boolean;
+  showRecent?: boolean;
 }
 
-interface NominatimResult {
-  display_name: string;
-  lat: string;
-  lon: string;
-}
+type Status = "idle" | "loading" | "ok" | "empty" | "error";
 
 const MIN_QUERY_LENGTH = 3;
 const DEBOUNCE_MS = 400;
 
-// OpenStreetMap's Nominatim — free, no API key, no signup. Usage policy asks
-// for a debounced query rate (roughly 1/sec), which a normal autocomplete
-// already satisfies. `countrycodes=in` restricts suggestions to India (the
-// backend enforces the same limit). Called directly from the browser, not through apiFetch
-// (that helper is for this app's own backend and adds a CSRF header that
-// doesn't belong on a third-party GET).
-async function searchNominatim(query: string, signal: AbortSignal): Promise<NominatimResult[]> {
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(query)}`;
-  const res = await fetch(url, { signal });
-  if (!res.ok) {
-    return [];
-  }
-  return res.json();
-}
+export function LocationPicker({
+  label,
+  labelValue,
+  latValue,
+  lngValue,
+  onChange,
+  required,
+  showCurrentLocation = false,
+  showRecent = false,
+}: LocationPickerProps) {
+  const [suggestions, setSuggestions] = useState<LocationValue[]>([]);
+  const [status, setStatus] = useState<Status>("idle");
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [recents, setRecents] = useState<LocationValue[]>([]);
+  const [locating, setLocating] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
 
-export function LocationPicker({ label, labelValue, latValue, lngValue, onChange, required }: LocationPickerProps) {
-  const [suggestions, setSuggestions] = useState<NominatimResult[]>([]);
+  const rootRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const baseId = useId();
+  const inputId = `${baseId}-input`;
+  const listId = `${baseId}-list`;
 
   useEffect(() => {
     return () => {
@@ -51,68 +58,209 @@ export function LocationPicker({ label, labelValue, latValue, lngValue, onChange
     };
   }, []);
 
+  // Close the list when the user clicks anywhere outside this picker.
+  useEffect(() => {
+    function onDocumentMouseDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocumentMouseDown);
+    return () => document.removeEventListener("mousedown", onDocumentMouseDown);
+  }, []);
+
+  function cancelPendingSearch() {
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    abortRef.current?.abort();
+  }
+
+  const showingRecents = showRecent && labelValue.trim() === "" && recents.length > 0;
+  const options = showingRecents ? recents : suggestions;
+  const dropdownVisible = open && (showingRecents || status !== "idle");
+
   function handleInputChange(text: string) {
     // Typing invalidates any previously selected coordinates — a stale
     // lat/lng paired with new free-text would silently search the wrong
     // place.
     onChange({ label: text, lat: "", lng: "" });
     setSuggestions([]);
-
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    abortRef.current?.abort();
+    setActiveIndex(-1);
+    setGeoError(null);
+    setOpen(true);
+    cancelPendingSearch();
 
     if (text.trim().length < MIN_QUERY_LENGTH) {
+      setStatus("idle");
       return;
     }
 
+    setStatus("loading");
     timeoutRef.current = setTimeout(() => {
       const controller = new AbortController();
       abortRef.current = controller;
-      searchNominatim(text, controller.signal)
-        .then(setSuggestions)
-        .catch(() => {
-          // Aborted or network failure — leave suggestions empty, no error
-          // surfaced; the user can keep typing or try again.
+      searchPhoton(text.trim(), controller.signal)
+        .then((places) => {
+          setSuggestions(places);
+          setStatus(places.length > 0 ? "ok" : "empty");
+        })
+        .catch((err: unknown) => {
+          // A superseded request is aborted on purpose — not an error.
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setStatus("error");
         });
     }, DEBOUNCE_MS);
   }
 
-  function handleSelect(result: NominatimResult) {
-    onChange({ label: result.display_name, lat: result.lat, lng: result.lon });
+  function handleSelect(place: LocationValue) {
+    cancelPendingSearch();
+    onChange(place);
+    if (showRecent) addRecentPlace(place);
     setSuggestions([]);
+    setStatus("idle");
+    setActiveIndex(-1);
+    setOpen(false);
+    setGeoError(null);
   }
 
+  function handleFocus() {
+    setOpen(true);
+    if (showRecent) setRecents(getRecentPlaces());
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") {
+      setOpen(false);
+      return;
+    }
+    if (!dropdownVisible) {
+      if (e.key === "ArrowDown" && options.length > 0) {
+        e.preventDefault();
+        setOpen(true);
+      }
+      return;
+    }
+    if (e.key === "ArrowDown" && options.length > 0) {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % options.length);
+    } else if (e.key === "ArrowUp" && options.length > 0) {
+      e.preventDefault();
+      setActiveIndex((i) => (i <= 0 ? options.length - 1 : i - 1));
+    } else if (e.key === "Enter") {
+      // Never submit the surrounding form while the list is open.
+      e.preventDefault();
+      const chosen = options[activeIndex];
+      if (chosen) handleSelect(chosen);
+    }
+  }
+
+  function useMyLocation() {
+    setGeoError(null);
+    if (!navigator.geolocation) {
+      setGeoError("Your browser doesn't support location access.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        handleSelect({
+          label: "Current location",
+          lat: String(pos.coords.latitude),
+          lng: String(pos.coords.longitude),
+        });
+      },
+      () => {
+        setLocating(false);
+        setGeoError("Couldn't get your location. Search for it below.");
+      },
+    );
+  }
+
+  const optionId = (i: number) => `${baseId}-option-${i}`;
+
   return (
-    <div className="relative">
-      <label className="block text-sm font-medium text-gray-700">
+    <div ref={rootRef} className="relative">
+      <label htmlFor={inputId} className="block text-sm font-medium text-gray-700">
         {label}
+      </label>
+      <div className="mt-1 flex gap-2">
         <input
+          id={inputId}
           value={labelValue}
           onChange={(e) => handleInputChange(e.target.value)}
+          onFocus={handleFocus}
+          onKeyDown={handleKeyDown}
           required={required}
           autoComplete="off"
-          className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+          role="combobox"
+          aria-expanded={dropdownVisible}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={dropdownVisible && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
         />
-      </label>
+        {showCurrentLocation && (
+          <button
+            type="button"
+            onClick={useMyLocation}
+            disabled={locating}
+            className="shrink-0 rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 disabled:opacity-60"
+          >
+            {locating ? "Locating…" : "Use my location"}
+          </button>
+        )}
+      </div>
+      {geoError && (
+        <p role="alert" className="mt-1 text-xs text-red-600">
+          {geoError}
+        </p>
+      )}
       {/* Hidden fields so a parent form's "has a real location been picked?"
           check has something concrete to read, same as before this
           component existed. */}
       <input type="hidden" value={latValue} />
       <input type="hidden" value={lngValue} />
-      {suggestions.length > 0 && (
-        <ul role="listbox" className="absolute z-10 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg">
-          {suggestions.map((result) => (
-            <li key={`${result.lat},${result.lon}`} role="option" aria-selected={false}>
-              <button
-                type="button"
-                onClick={() => handleSelect(result)}
-                className="block w-full px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-100"
-              >
-                {result.display_name}
-              </button>
-            </li>
-          ))}
-        </ul>
+      {dropdownVisible && (
+        <div className="absolute z-10 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg">
+          {showingRecents && <p className="px-3 pt-2 text-xs font-medium uppercase text-gray-500">Recent</p>}
+          {!showingRecents && status === "loading" && (
+            <p role="status" className="px-3 py-2 text-sm text-gray-500">
+              Searching…
+            </p>
+          )}
+          {!showingRecents && status === "empty" && (
+            <p role="status" className="px-3 py-2 text-sm text-gray-500">
+              No places found
+            </p>
+          )}
+          {!showingRecents && status === "error" && (
+            <p role="alert" className="px-3 py-2 text-sm text-red-600">
+              Couldn't reach the map service. Try again.
+            </p>
+          )}
+          {options.length > 0 && (
+            <ul id={listId} role="listbox" aria-label={`${label} suggestions`}>
+              {options.map((place, i) => (
+                <li
+                  key={`${place.lat},${place.lng}`}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={i === activeIndex}
+                  // mousedown (not click) so selection lands before the input
+                  // blurs, and preventDefault keeps focus in the input.
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelect(place);
+                  }}
+                  onMouseEnter={() => setActiveIndex(i)}
+                  className={`cursor-pointer px-3 py-2 text-sm text-gray-700 ${i === activeIndex ? "bg-gray-100" : ""}`}
+                >
+                  {place.label}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </div>
   );
