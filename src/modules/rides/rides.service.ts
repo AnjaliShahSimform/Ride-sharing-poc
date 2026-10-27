@@ -1,7 +1,8 @@
-import { BookingStatus, RideStatus } from "@prisma/client";
+import { BookingStatus, type Ride, RideStatus } from "@prisma/client";
 import { env } from "../../config/env";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
+import { distanceKm } from "../../lib/fare";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCache, invalidateSearchCacheAfter, withSearchCache } from "../../lib/searchCache";
@@ -85,16 +86,33 @@ export function searchRides(query: SearchRidesQuery) {
     query.destLng,
     query.earliestDeparture?.toISOString() ?? "",
     query.latestDeparture?.toISOString() ?? "",
-    query.radiusKm,
+    query.seats,
   ].join(",");
   return withSearchCache(key, () => findMatchingRides(query));
 }
 
-// Route-only searches (no dates) can match a lot of rides; the soonest N is plenty.
+// The server picks the radius: try each step nearest-first and stop at the first
+// one that yields enough rides. Route-only searches (no dates) can match a lot
+// of rides, so candidates and the final list are both capped.
+const SEARCH_RADIUS_STEPS_KM = [10, 25, 50, 100] as const;
+const MIN_RESULTS_TO_STOP = 5;
+const CANDIDATE_LIMIT = 300;
 const MAX_SEARCH_RESULTS = 100;
 
-async function findMatchingRides(query: SearchRidesQuery) {
-  const { originLat, originLng, destLat, destLng, earliestDeparture, latestDeparture, radiusKm } = query;
+export type RideSearchResult = Ride & { pickupDistanceKm: number; dropDistanceKm: number };
+
+// Lat/lng bounding box of `radiusKm` around a point.
+function boxAround(lat: number, lng: number, radiusKm: number) {
+  const latDelta = radiusKm / KM_PER_DEGREE_LAT;
+  const lngDelta = radiusKm / (KM_PER_DEGREE_LAT * Math.cos((lat * Math.PI) / 180));
+  return {
+    lat: { gte: lat - latDelta, lte: lat + latDelta },
+    lng: { gte: lng - lngDelta, lte: lng + lngDelta },
+  };
+}
+
+async function findMatchingRides(query: SearchRidesQuery): Promise<RideSearchResult[]> {
+  const { originLat, originLng, destLat, destLng, earliestDeparture, latestDeparture, seats } = query;
 
   // A ride stays SCHEDULED for hours after it leaves (until the expiry job
   // closes it) and can't be booked, so never list one that has departed —
@@ -102,27 +120,56 @@ async function findMatchingRides(query: SearchRidesQuery) {
   const now = new Date();
   const from = earliestDeparture && earliestDeparture > now ? earliestDeparture : now;
 
-  const latDelta = radiusKm / KM_PER_DEGREE_LAT;
-  const originLngDelta = radiusKm / (KM_PER_DEGREE_LAT * Math.cos((originLat * Math.PI) / 180));
-  const destLngDelta = radiusKm / (KM_PER_DEGREE_LAT * Math.cos((destLat * Math.PI) / 180));
+  let results: Array<RideSearchResult> = [];
+  for (const [i, radiusKm] of SEARCH_RADIUS_STEPS_KM.entries()) {
+    const origin = boxAround(originLat, originLng, radiusKm);
+    const dest = boxAround(destLat, destLng, radiusKm);
 
-  // Bounding box on origin AND destination, ANDed with an indexed time-window
-  // overlap — an index range scan, not an in-memory filter (design spec §4).
-  // No `include`/`select` on purpose: vehicle data lives in RideVehicle and must
-  // never reach search results (or the Redis cache that stores them).
-  return prisma.ride.findMany({
-    where: {
-      status: "SCHEDULED",
-      seatsAvailable: { gt: 0 },
-      departureTime: { gte: from, ...(latestDeparture && { lte: latestDeparture }) },
-      originLat: { gte: originLat - latDelta, lte: originLat + latDelta },
-      originLng: { gte: originLng - originLngDelta, lte: originLng + originLngDelta },
-      destLat: { gte: destLat - latDelta, lte: destLat + latDelta },
-      destLng: { gte: destLng - destLngDelta, lte: destLng + destLngDelta },
-    },
-    orderBy: { departureTime: "asc" },
-    take: MAX_SEARCH_RESULTS,
-  });
+    // Bounding box on origin AND destination, ANDed with an indexed time-window
+    // overlap — an index range scan, not an in-memory filter (design spec §4).
+    // No `include`/`select` on purpose: vehicle data lives in RideVehicle and must
+    // never reach search results (or the Redis cache that stores them).
+    const candidates = await prisma.ride.findMany({
+      where: {
+        status: "SCHEDULED",
+        seatsAvailable: { gte: seats },
+        departureTime: { gte: from, ...(latestDeparture && { lte: latestDeparture }) },
+        originLat: origin.lat,
+        originLng: origin.lng,
+        destLat: dest.lat,
+        destLng: dest.lng,
+      },
+      orderBy: { departureTime: "asc" },
+      take: CANDIDATE_LIMIT,
+    });
+
+    // The box is a square, so trim its corners to the true circle. Distances are
+    // computed here, never selected, and kept unrounded for ranking.
+    results = candidates
+      .map((ride) => ({
+        ...ride,
+        pickupDistanceKm: distanceKm(originLat, originLng, ride.originLat, ride.originLng),
+        dropDistanceKm: distanceKm(destLat, destLng, ride.destLat, ride.destLng),
+      }))
+      .filter((ride) => ride.pickupDistanceKm <= radiusKm && ride.dropDistanceKm <= radiusKm);
+
+    if (results.length >= MIN_RESULTS_TO_STOP || i === SEARCH_RADIUS_STEPS_KM.length - 1) {
+      break;
+    }
+  }
+
+  return results
+    .sort(
+      (a, b) =>
+        a.pickupDistanceKm + a.dropDistanceKm - (b.pickupDistanceKm + b.dropDistanceKm) ||
+        a.departureTime.getTime() - b.departureTime.getTime(),
+    )
+    .slice(0, MAX_SEARCH_RESULTS)
+    .map((ride) => ({
+      ...ride,
+      pickupDistanceKm: Math.round(ride.pickupDistanceKm * 10) / 10,
+      dropDistanceKm: Math.round(ride.dropDistanceKm * 10) / 10,
+    }));
 }
 
 export async function getMyRides(driverId: string) {
