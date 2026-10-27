@@ -15,8 +15,8 @@ interface LocationPickerProps {
   lngValue: string;
   onChange: (next: LocationValue) => void;
   required?: boolean;
-  // Opt-in extras (the search page turns them on; the post/edit-ride forms
-  // keep the plain picker).
+  // Opt-in extras (the search page turns them on; PostRidePage, the other
+  // user of this picker, keeps the plain one).
   showCurrentLocation?: boolean;
   showRecent?: boolean;
 }
@@ -47,6 +47,8 @@ export function LocationPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const labelValueRef = useRef(labelValue);
+  labelValueRef.current = labelValue;
   const baseId = useId();
   const inputId = `${baseId}-input`;
   const listId = `${baseId}-list`;
@@ -111,10 +113,10 @@ export function LocationPicker({
     }, DEBOUNCE_MS);
   }
 
-  function handleSelect(place: LocationValue) {
+  function handleSelect(place: LocationValue, remember = true) {
     cancelPendingSearch();
     onChange(place);
-    if (showRecent) addRecentPlace(place);
+    if (showRecent && remember) addRecentPlace(place);
     setSuggestions([]);
     setStatus("idle");
     setActiveIndex(-1);
@@ -164,19 +166,28 @@ export function LocationPicker({
       return;
     }
     setLocating(true);
+    const textAtClick = labelValueRef.current;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setLocating(false);
-        handleSelect({
-          label: "Current location",
-          lat: String(pos.coords.latitude),
-          lng: String(pos.coords.longitude),
-        });
+        // The user typed or picked something while the fix was pending — keep theirs.
+        if (labelValueRef.current !== textAtClick) return;
+        // Not remembered: a position fix goes stale, so "Current location" in
+        // Recent would later search from the wrong place.
+        handleSelect(
+          {
+            label: "Current location",
+            lat: String(pos.coords.latitude),
+            lng: String(pos.coords.longitude),
+          },
+          false,
+        );
       },
       () => {
         setLocating(false);
         setGeoError("Couldn't get your location. Search for it below.");
       },
+      { timeout: 10000 },
     );
   }
 
@@ -210,7 +221,7 @@ export function LocationPicker({
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={dropdownVisible && activeIndex >= 0 ? optionId(activeIndex) : undefined}
-          className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+          className="block min-w-0 w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
         />
         {showCurrentLocation && (
           <button
@@ -255,7 +266,7 @@ export function LocationPicker({
             <ul id={listId} role="listbox" aria-label={`${label} suggestions`}>
               {options.map((place, i) => (
                 <li
-                  key={`${place.lat},${place.lng}`}
+                  key={`${place.label}|${place.lat},${place.lng}`}
                   id={optionId(i)}
                   role="option"
                   aria-selected={i === activeIndex}

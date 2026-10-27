@@ -18,7 +18,9 @@ export function getRecentPlaces(): LocationValue[] {
           !!p &&
           typeof p.label === "string" &&
           typeof p.lat === "string" &&
-          typeof p.lng === "string",
+          typeof p.lng === "string" &&
+          // Older versions stored geolocation fixes; those go stale, so hide them.
+          p.label !== "Current location",
       )
       .slice(0, MAX_RECENT);
   } catch {

@@ -91,6 +91,7 @@ adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(get
  *       - { in: path, name: id, required: true, schema: { type: string } }
  *     responses:
  *       200:
+ *         description: The ride's bookings, oldest first
  *         content:
  *           application/json:
  *             schema:
@@ -100,7 +101,7 @@ adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(get
  *                 properties:
  *                   id: { type: string, format: uuid }
  *                   status: { type: string, enum: [CONFIRMED, CANCELLED] }
- *                   costShare: { type: string, description: Decimal rupees, e.g. "250.00" }
+ *                   costShare: { type: string, description: Decimal rupees, e.g. "250" }
  *                   createdAt: { type: string, format: date-time }
  *                   cancelledAt: { type: string, format: date-time, nullable: true }
  *                   rider:
