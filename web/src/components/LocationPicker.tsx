@@ -146,10 +146,14 @@ export function LocationPicker({
       e.preventDefault();
       setActiveIndex((i) => (i <= 0 ? options.length - 1 : i - 1));
     } else if (e.key === "Enter") {
-      // Never submit the surrounding form while the list is open.
-      e.preventDefault();
-      const chosen = options[activeIndex];
-      if (chosen) handleSelect(chosen);
+      // Only swallow Enter when it actually selects an option; otherwise
+      // (still searching, no results, error, nothing highlighted) it behaves
+      // normally so the form can still be submitted from the keyboard.
+      const chosen = activeIndex >= 0 ? options[activeIndex] : undefined;
+      if (chosen) {
+        e.preventDefault();
+        handleSelect(chosen);
+      }
     }
   }
 
@@ -179,7 +183,16 @@ export function LocationPicker({
   const optionId = (i: number) => `${baseId}-option-${i}`;
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      // Close when focus leaves the whole picker (Tab / Shift+Tab out), so
+      // the list can't stay open over the next field. Focus moving between
+      // the input and the picker's own button stays inside and keeps it open.
+      onBlur={(e) => {
+        if (!rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
       <label htmlFor={inputId} className="block text-sm font-medium text-gray-700">
         {label}
       </label>
