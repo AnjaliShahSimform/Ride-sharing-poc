@@ -12,6 +12,11 @@ export async function getAllRidesHandler(req: Request, res: Response) {
   res.status(200).json(rides);
 }
 
+export async function getRideBookingsHandler(req: Request, res: Response) {
+  const bookings = await adminService.getRideBookings(String(req.params.id));
+  res.status(200).json(bookings);
+}
+
 export async function getAuditLogsHandler(req: Request, res: Response) {
   const result = await adminService.getAuditLogs(req.query as unknown as AuditLogQuery);
   res.status(200).json(result);

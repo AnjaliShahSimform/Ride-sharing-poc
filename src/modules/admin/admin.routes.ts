@@ -5,7 +5,12 @@ import { writeLimiter } from "../../middleware/rateLimit";
 import { validateBody, validateQuery } from "../../middleware/validate";
 import { listVehiclesForReviewHandler, reviewVehicleHandler } from "../vehicles/vehicles.controller";
 import { reviewQuerySchema, reviewVehicleSchema } from "../vehicles/vehicles.schemas";
-import { getAllRidesHandler, getAllUsersHandler, getAuditLogsHandler } from "./admin.controller";
+import {
+  getAllRidesHandler,
+  getAllUsersHandler,
+  getAuditLogsHandler,
+  getRideBookingsHandler,
+} from "./admin.controller";
 import { adminRidesQuerySchema, adminUsersQuerySchema, auditLogQuerySchema } from "./admin.schemas";
 
 export const adminRouter = Router();
@@ -48,7 +53,7 @@ adminRouter.get("/users", validateQuery(adminUsersQuerySchema), asyncHandler(get
  * /api/admin/rides:
  *   get:
  *     summary: List rides from every driver, newest first, paginated and filterable (admin only)
- *     description: Each ride also includes a nested driver object ({ id, name, email }) not present on the plain Ride schema, so the admin view doesn't need a second lookup per row. Filters combine with AND. Dates are YYYY-MM-DD, read as IST calendar days, both ends inclusive, and apply to the departure time.
+ *     description: Each ride also includes a nested driver object ({ id, name, email }) and bookedCount (integer, the ride's CONFIRMED bookings, 0 when none), neither present on the plain Ride schema, so the admin view doesn't need a second lookup per row. Filters combine with AND. Dates are YYYY-MM-DD, read as IST calendar days, both ends inclusive, and apply to the departure time.
  *     tags: [Admin]
  *     security: [{ cookieAuth: [] }]
  *     parameters:
@@ -73,6 +78,42 @@ adminRouter.get("/users", validateQuery(adminUsersQuerySchema), asyncHandler(get
  *       403: { description: Caller isn't an ADMIN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
 adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(getAllRidesHandler));
+
+/**
+ * @swagger
+ * /api/admin/rides/{id}/bookings:
+ *   get:
+ *     summary: List every booking on a ride, confirmed and cancelled, oldest first (admin only)
+ *     description: Includes the rider's name, email and phone for every booking, cancelled ones too. Not paginated — bounded by the ride's seat count plus its cancelled bookings.
+ *     tags: [Admin]
+ *     security: [{ cookieAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: array
+ *               items:
+ *                 type: object
+ *                 properties:
+ *                   id: { type: string, format: uuid }
+ *                   status: { type: string, enum: [CONFIRMED, CANCELLED] }
+ *                   costShare: { type: string, description: Decimal rupees, e.g. "250.00" }
+ *                   createdAt: { type: string, format: date-time }
+ *                   cancelledAt: { type: string, format: date-time, nullable: true }
+ *                   rider:
+ *                     type: object
+ *                     properties:
+ *                       id: { type: string, format: uuid }
+ *                       name: { type: string }
+ *                       email: { type: string }
+ *                       phone: { type: string }
+ *       403: { description: Caller isn't an ADMIN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       404: { description: No ride with that id, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ */
+adminRouter.get("/rides/:id/bookings", asyncHandler(getRideBookingsHandler));
 
 /**
  * @swagger
