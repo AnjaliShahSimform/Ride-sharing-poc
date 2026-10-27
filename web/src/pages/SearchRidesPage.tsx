@@ -13,6 +13,10 @@ interface RideResult {
   totalSeats: number;
   seatsAvailable: number;
   estimatedCost: string;
+  // Straight-line distances from the searched pickup / drop, added by the
+  // backend search; optional so an older cached response still renders.
+  pickupDistanceKm?: number;
+  dropDistanceKm?: number;
 }
 
 interface SubmittedParams {
@@ -23,8 +27,11 @@ interface SubmittedParams {
   // Absent when no travel date was picked: the search is then route-only.
   earliestDeparture?: string;
   latestDeparture?: string;
-  radiusKm: string;
+  seats: string;
 }
+
+const MIN_SEATS = 1;
+const MAX_SEATS = 8;
 
 const emptyLocation: LocationValue = { label: "", lat: "", lng: "" };
 
@@ -32,11 +39,9 @@ export function SearchRidesPage() {
   const [origin, setOrigin] = useState<LocationValue>(emptyLocation);
   const [dest, setDest] = useState<LocationValue>(emptyLocation);
   const [date, setDate] = useState("");
-  const [radiusKm, setRadiusKm] = useState("10");
+  const [seats, setSeats] = useState(MIN_SEATS);
   const [submitted, setSubmitted] = useState<SubmittedParams | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [geoError, setGeoError] = useState<string | null>(null);
-  const [locating, setLocating] = useState(false);
 
   const queryClient = useQueryClient();
   const { data: currentUser } = useCurrentUser();
@@ -63,25 +68,6 @@ export function SearchRidesPage() {
     }
   }
 
-  function useCurrentLocation() {
-    setGeoError(null);
-    if (!navigator.geolocation) {
-      setGeoError("Your browser doesn't support location access.");
-      return;
-    }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setOrigin({ label: "Current location", lat: String(position.coords.latitude), lng: String(position.coords.longitude) });
-        setLocating(false);
-      },
-      () => {
-        setGeoError("Couldn't get your location. Search for it below.");
-        setLocating(false);
-      },
-    );
-  }
-
   const { data, isLoading, isError, error } = useQuery<RideResult[]>({
     queryKey: ["rides", "search", submitted],
     queryFn: () => apiFetch(`/api/rides/search?${new URLSearchParams(submitted as unknown as Record<string, string>).toString()}`),
@@ -105,7 +91,7 @@ export function SearchRidesPage() {
       originLng: origin.lng,
       destLat: dest.lat,
       destLng: dest.lng,
-      radiusKm,
+      seats: String(seats),
       ...(date && {
         earliestDeparture: new Date(`${date}T00:00:00`).toISOString(),
         latestDeparture: new Date(`${date}T23:59:59.999`).toISOString(),
@@ -117,38 +103,71 @@ export function SearchRidesPage() {
     "mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
   const labelClass = "block text-sm font-medium text-gray-700";
 
+  const stepperButtonClass =
+    "flex h-9 w-9 items-center justify-center rounded-md border border-gray-300 text-lg text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40";
+
   return (
     <div>
       <h1 className="mb-6 text-2xl font-semibold text-gray-900">Search rides</h1>
-      <form onSubmit={handleSubmit} className="rounded-xl bg-white p-8 shadow-sm">
+      <form onSubmit={handleSubmit} className="rounded-xl bg-white p-4 shadow-sm sm:p-8">
         {formError && (
           <p role="alert" className="mb-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
             {formError}
           </p>
         )}
         <div className="space-y-4">
-          <div>
-            <button
-              type="button"
-              onClick={useCurrentLocation}
-              disabled={locating}
-              className="mb-2 text-sm font-medium text-blue-600 hover:underline disabled:text-gray-400"
-            >
-              {locating ? "Locating..." : "Use my current location"}
-            </button>
-            {geoError && <p className="mb-2 text-sm text-red-600">{geoError}</p>}
-            <LocationPicker label="Origin" labelValue={origin.label} latValue={origin.lat} lngValue={origin.lng} onChange={setOrigin} />
+          <LocationPicker
+            label="Leaving from"
+            labelValue={origin.label}
+            latValue={origin.lat}
+            lngValue={origin.lng}
+            onChange={setOrigin}
+            showCurrentLocation
+            showRecent
+          />
+          <LocationPicker
+            label="Going to"
+            labelValue={dest.label}
+            latValue={dest.lat}
+            lngValue={dest.lng}
+            onChange={setDest}
+            showRecent
+          />
+          <div className="flex items-start gap-3">
+            <label className={`${labelClass} min-w-0 flex-1`}>
+              Date <span className="font-normal text-gray-500">(optional)</span>
+              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
+              <span className="mt-1 block text-xs font-normal text-gray-500">Leave empty to see all upcoming rides.</span>
+            </label>
+            <div className="shrink-0">
+              <span id="seats-label" className={labelClass}>
+                Seats
+              </span>
+              <div role="group" aria-labelledby="seats-label" className="mt-1 flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Fewer seats"
+                  onClick={() => setSeats((n) => Math.max(MIN_SEATS, n - 1))}
+                  disabled={seats <= MIN_SEATS}
+                  className={stepperButtonClass}
+                >
+                  −
+                </button>
+                <span aria-live="polite" className="w-5 text-center text-sm font-medium text-gray-900">
+                  {seats}
+                </span>
+                <button
+                  type="button"
+                  aria-label="More seats"
+                  onClick={() => setSeats((n) => Math.min(MAX_SEATS, n + 1))}
+                  disabled={seats >= MAX_SEATS}
+                  className={stepperButtonClass}
+                >
+                  +
+                </button>
+              </div>
+            </div>
           </div>
-          <LocationPicker label="Destination" labelValue={dest.label} latValue={dest.lat} lngValue={dest.lng} onChange={setDest} />
-          <label className={labelClass}>
-            Travel date <span className="font-normal text-gray-500">(optional)</span>
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
-            <span className="mt-1 block text-xs font-normal text-gray-500">Leave empty to see all upcoming rides.</span>
-          </label>
-          <label className={labelClass}>
-            Search radius (km)
-            <input value={radiusKm} onChange={(e) => setRadiusKm(e.target.value)} required className={inputClass} />
-          </label>
         </div>
         <button
           type="submit"
@@ -176,10 +195,13 @@ export function SearchRidesPage() {
             {bookSuccess && (
               <p className="mb-3 rounded-md bg-green-50 px-3 py-2 text-sm text-green-700">{bookSuccess}</p>
             )}
+            <h2 className="mb-3 text-sm font-medium text-gray-700">
+              {data.length} {data.length === 1 ? "ride" : "rides"} · nearest first
+            </h2>
             <ul className="space-y-3">
               {data.map((ride) => (
-                <li key={ride.id} className="flex items-center justify-between rounded-xl bg-white p-4 shadow-sm">
-                  <div>
+                <li key={ride.id} className="flex items-center justify-between gap-3 rounded-xl bg-white p-4 shadow-sm">
+                  <div className="min-w-0">
                     <p className="font-medium text-gray-900">
                       {ride.originLabel} → {ride.destLabel}
                     </p>
@@ -187,12 +209,17 @@ export function SearchRidesPage() {
                       {new Date(ride.departureTime).toLocaleString()} · {ride.seatsAvailable}/{ride.totalSeats} seats
                     </p>
                     <p className="mt-0.5 text-sm text-gray-700">{fareLabel(ride.estimatedCost, ride.totalSeats)}</p>
+                    {typeof ride.pickupDistanceKm === "number" && typeof ride.dropDistanceKm === "number" && (
+                      <p className="mt-0.5 text-xs text-gray-500">
+                        {ride.pickupDistanceKm} km from your pickup · {ride.dropDistanceKm} km from your drop
+                      </p>
+                    )}
                   </div>
                   {isRider && (
                     <button
                       onClick={() => handleBook(ride.id)}
                       disabled={bookingInProgress === ride.id}
-                      className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
+                      className="shrink-0 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
                     >
                       {bookingInProgress === ride.id ? "Booking..." : "Book"}
                     </button>
