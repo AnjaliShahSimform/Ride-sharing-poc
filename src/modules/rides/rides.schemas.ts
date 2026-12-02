@@ -88,7 +88,8 @@ export const searchRidesQuerySchema = z.object({
   // Both optional: with neither, the search is route-only (all upcoming rides).
   earliestDeparture: z.coerce.date().optional(),
   latestDeparture: z.coerce.date().optional(),
-  radiusKm: z.coerce.number().positive().default(10),
+  // Radius is chosen by the server (widening steps); a stray radiusKm is ignored.
+  seats: z.coerce.number().int().min(1).max(8).default(1),
 }).superRefine(requireIndia);
 
 export type SearchRidesQuery = z.infer<typeof searchRidesQuerySchema>;

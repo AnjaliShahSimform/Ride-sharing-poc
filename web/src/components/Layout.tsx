@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { initialOf, roleSummary } from "../lib/profile";
@@ -25,6 +25,7 @@ export function Layout() {
   const { data } = useCurrentUser();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   async function handleLogout() {
     await apiFetch("/api/auth/logout", { method: "POST" });
@@ -82,7 +83,7 @@ export function Layout() {
           </button>
         </div>
       </nav>
-      <main className="mx-auto max-w-3xl px-6 py-8">
+      <main className={`mx-auto px-6 py-8 ${pathname.startsWith("/admin") ? "max-w-7xl" : "max-w-3xl"}`}>
         <Outlet />
       </main>
     </div>

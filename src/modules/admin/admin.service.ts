@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { NotFoundError } from "../../lib/AppError";
 import { istDayEndExclusive, istDayStart } from "../../lib/rideTime";
 import { prisma } from "../../lib/prisma";
 import type { AdminRidesQuery, AdminUsersQuery, AuditLogQuery } from "./admin.schemas";
@@ -67,7 +68,56 @@ export async function getAllRides(query: AdminRidesQuery): Promise<Paged<unknown
     }),
     prisma.ride.count({ where }),
   ]);
-  return { items, total, page, pageSize };
+
+  // One grouped query for the whole page (not one per ride); rides with no
+  // confirmed bookings are absent from the result and default to 0.
+  const counts = new Map<string, number>();
+  if (items.length > 0) {
+    const grouped = await prisma.booking.groupBy({
+      by: ["rideId"],
+      where: { rideId: { in: items.map((ride) => ride.id) }, status: "CONFIRMED" },
+      _count: { _all: true },
+    });
+    for (const row of grouped) counts.set(row.rideId, row._count._all);
+  }
+  return {
+    items: items.map((ride) => ({ ...ride, bookedCount: counts.get(ride.id) ?? 0 })),
+    total,
+    page,
+    pageSize,
+  };
+}
+
+export interface AdminRideBooking {
+  id: string;
+  status: "CONFIRMED" | "CANCELLED";
+  costShare: Prisma.Decimal;
+  createdAt: Date;
+  cancelledAt: Date | null;
+  rider: { id: string; name: string; email: string; phone: string };
+}
+
+// Every booking on a ride, confirmed and cancelled, with the rider's contact
+// details (admin-only). Unpaginated: bounded by the ride's seat count plus its
+// cancelled bookings.
+export async function getRideBookings(rideId: string): Promise<AdminRideBooking[]> {
+  // Postgres rejects a NUL byte in text (-> 500), and no real id contains one.
+  const ride = rideId.includes("\0")
+    ? null
+    : await prisma.ride.findUnique({ where: { id: rideId }, select: { id: true } });
+  if (!ride) throw new NotFoundError("Ride not found");
+  return prisma.booking.findMany({
+    where: { rideId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      status: true,
+      costShare: true,
+      createdAt: true,
+      cancelledAt: true,
+      rider: { select: { id: true, name: true, email: true, phone: true } },
+    },
+  });
 }
 
 export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>> {
