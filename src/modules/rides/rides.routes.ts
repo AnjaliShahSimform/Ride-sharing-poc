@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { asyncHandler } from "../../lib/asyncHandler";
+import { pageQuerySchema } from "../../lib/pagination";
 import { requireAuth, requireRole } from "../../middleware/auth.middleware";
 import { bookingLimiter, searchLimiter, writeLimiter } from "../../middleware/rateLimit";
 import { validateBody, validateQuery } from "../../middleware/validate";
@@ -116,14 +117,27 @@ ridesRouter.get("/search", searchLimiter, validateQuery(searchRidesQuerySchema),
  * /api/rides/mine:
  *   get:
  *     summary: Get the authenticated driver's own posted rides (driver only)
- *     description: Unlike search, returns every status (SCHEDULED, CANCELLED, COMPLETED) — not just bookable rides.
+ *     description: Unlike search, returns every status (SCHEDULED, CANCELLED, COMPLETED) — not just bookable rides. Paginated, newest first.
  *     tags: [Rides]
  *     security: [{ cookieAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, required: false, schema: { type: integer, minimum: 1, default: 1 } }
+ *       - { in: query, name: pageSize, required: false, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
  *     responses:
- *       200: { content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Ride' } } } } }
+ *       200:
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 items: { type: array, items: { $ref: '#/components/schemas/Ride' } }
+ *                 total: { type: integer }
+ *                 page: { type: integer }
+ *                 pageSize: { type: integer }
+ *       400: { description: Invalid page or pageSize, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       403: { description: Caller isn't a DRIVER, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
-ridesRouter.get("/mine", requireRole("DRIVER"), asyncHandler(getMyRidesHandler));
+ridesRouter.get("/mine", requireRole("DRIVER"), validateQuery(pageQuerySchema), asyncHandler(getMyRidesHandler));
 
 /**
  * @swagger

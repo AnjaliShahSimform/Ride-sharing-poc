@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import type { PageQuery } from "../../lib/pagination";
 import * as ridesService from "./rides.service";
 import type { SearchRidesQuery } from "./rides.schemas";
 
@@ -13,7 +14,7 @@ export async function searchRidesHandler(req: Request, res: Response) {
 }
 
 export async function getMyRidesHandler(req: Request, res: Response) {
-  const rides = await ridesService.getMyRides(req.user!.sub);
+  const rides = await ridesService.getMyRides(req.user!.sub, req.query as unknown as PageQuery);
   res.status(200).json(rides);
 }
 

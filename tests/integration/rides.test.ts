@@ -1,6 +1,7 @@
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "../../src/app";
+import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
 import { resetDb } from "./testDb";
 
@@ -347,8 +348,56 @@ describe("GET /api/rides/mine", () => {
     const res = await agent.get("/api/rides/mine");
 
     expect(res.status).toBe(200);
-    expect(res.body).toHaveLength(1);
-    expect(res.body[0]).toMatchObject({ id: rideId, status: "CANCELLED" });
+    expect(res.body).toMatchObject({ total: 1, page: 1, pageSize: 20 });
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0]).toMatchObject({ id: rideId, status: "CANCELLED" });
+  });
+
+  it("returns the requested page without overlap", async () => {
+    const agent = await signupDriver();
+    for (let i = 0; i < 3; i++) await createRide(agent);
+
+    const first = await agent.get("/api/rides/mine").query({ page: 1, pageSize: 2 });
+    const second = await agent.get("/api/rides/mine").query({ page: 2, pageSize: 2 });
+
+    expect(first.body.items).toHaveLength(2);
+    expect(first.body.total).toBe(3);
+    expect(second.body.items).toHaveLength(1);
+    const ids = [...first.body.items, ...second.body.items].map((r: { id: string }) => r.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("keeps pages stable when rides share a createdAt", async () => {
+    const agent = await signupDriver();
+    const firstId = await createRide(agent);
+    const { id: _id, ...fields } = await prisma.ride.findUniqueOrThrow({ where: { id: firstId } });
+    await prisma.ride.createMany({ data: [fields, fields, fields] });
+
+    const first = await agent.get("/api/rides/mine").query({ page: 1, pageSize: 2 });
+    const second = await agent.get("/api/rides/mine").query({ page: 2, pageSize: 2 });
+
+    const ids = [...first.body.items, ...second.body.items].map((r: { id: string }) => r.id);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it("returns an empty page past the end with the true total", async () => {
+    const agent = await signupDriver();
+    await createRide(agent);
+
+    const res = await agent.get("/api/rides/mine").query({ page: 5 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.items).toEqual([]);
+    expect(res.body.total).toBe(1);
+  });
+
+  it.each([{ page: 0 }, { pageSize: 51 }, { pageSize: "abc" }])("rejects invalid paging params %o", async (query) => {
+    const agent = await signupDriver();
+
+    const res = await agent.get("/api/rides/mine").query(query);
+
+    expect(res.status).toBe(400);
   });
 
   it("rejects an unauthenticated request", async () => {

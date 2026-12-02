@@ -3,6 +3,7 @@ import { env } from "../../config/env";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
 import { distanceKm } from "../../lib/fare";
+import { type PageQuery, pageArgs } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCache, invalidateSearchCacheAfter, withSearchCache } from "../../lib/searchCache";
@@ -172,12 +173,18 @@ async function findMatchingRides(query: SearchRidesQuery): Promise<RideSearchRes
     }));
 }
 
-export async function getMyRides(driverId: string) {
-  return prisma.ride.findMany({
-    where: { driverId },
-    include: { vehicle: true },
-    orderBy: { createdAt: "desc" },
-  });
+export async function getMyRides(driverId: string, query: PageQuery) {
+  const [items, total] = await Promise.all([
+    prisma.ride.findMany({
+      where: { driverId },
+      include: { vehicle: true },
+      // id breaks ties so rows created in the same instant never straddle pages.
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...pageArgs(query),
+    }),
+    prisma.ride.count({ where: { driverId } }),
+  ]);
+  return { items, total, page: query.page, pageSize: query.pageSize };
 }
 
 // Editing is blocked once any CONFIRMED booking exists — a rider who already
