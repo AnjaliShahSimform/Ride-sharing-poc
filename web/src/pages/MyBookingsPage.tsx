@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Pagination } from "../components/admin/Pagination";
+import { useClampPage, useListParams, type Paged } from "../hooks/useListParams";
 import { apiFetch, ApiError } from "../lib/api";
 import { formatVehicle, type VehicleSummary } from "../lib/vehicleTypes";
 
@@ -23,10 +25,13 @@ export function MyBookingsPage() {
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const { data, isLoading, isError } = useQuery<MyBooking[]>({
-    queryKey: ["bookings", "mine"],
-    queryFn: () => apiFetch("/api/bookings/mine"),
+  const list = useListParams([] as const);
+  const { data, isLoading, isError } = useQuery<Paged<MyBooking>>({
+    queryKey: ["bookings", "mine", list.query],
+    queryFn: () => apiFetch(`/api/bookings/mine?${list.query}`),
+    placeholderData: keepPreviousData,
   });
+  useClampPage(data, list.page, list.pageSize, list.setPage);
 
   async function handleCancel(bookingId: string) {
     setActionError(null);
@@ -59,9 +64,9 @@ export function MyBookingsPage() {
           {actionError}
         </p>
       )}
-      {data && data.length === 0 && <p className="text-sm text-gray-500">You haven't booked any rides yet.</p>}
+      {data && data.total === 0 && <p className="text-sm text-gray-500">You haven't booked any rides yet.</p>}
       <ul className="space-y-3">
-        {data?.map((booking) => (
+        {data?.items.map((booking) => (
           <li key={booking.id} className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
               <p className="font-medium text-gray-900">
@@ -95,6 +100,16 @@ export function MyBookingsPage() {
           </li>
         ))}
       </ul>
+      {data && (
+        <Pagination
+          page={list.page}
+          pageSize={list.pageSize}
+          total={data.total}
+          noun="bookings"
+          onPage={list.setPage}
+          onPageSize={list.setPageSize}
+        />
+      )}
     </div>
   );
 }

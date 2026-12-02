@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, ApiError } from "../lib/api";
+import { Pagination } from "../components/admin/Pagination";
 import { EditRideForm } from "../components/EditRideForm";
+import { useClampPage, useListParams, type Paged } from "../hooks/useListParams";
 import { formatVehicle } from "../lib/vehicleTypes";
 
 interface MyRide {
@@ -35,10 +37,13 @@ export function MyRidesPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingRideId, setEditingRideId] = useState<string | null>(null);
 
-  const { data, isLoading, isError } = useQuery<MyRide[]>({
-    queryKey: ["rides", "mine"],
-    queryFn: () => apiFetch("/api/rides/mine"),
+  const list = useListParams([] as const);
+  const { data, isLoading, isError } = useQuery<Paged<MyRide>>({
+    queryKey: ["rides", "mine", list.query],
+    queryFn: () => apiFetch(`/api/rides/mine?${list.query}`),
+    placeholderData: keepPreviousData,
   });
+  useClampPage(data, list.page, list.pageSize, list.setPage);
 
   async function handleAction(rideId: string, action: "cancel" | "complete") {
     setActionError(null);
@@ -72,9 +77,9 @@ export function MyRidesPage() {
           {actionError}
         </p>
       )}
-      {data && data.length === 0 && <p className="text-sm text-gray-500">You haven't posted any rides yet.</p>}
+      {data && data.total === 0 && <p className="text-sm text-gray-500">You haven't posted any rides yet.</p>}
       <ul className="space-y-3">
-        {data?.map((ride) => (
+        {data?.items.map((ride) => (
           <li key={ride.id} className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
               <p className="font-medium text-gray-900">
@@ -131,6 +136,16 @@ export function MyRidesPage() {
           </li>
         ))}
       </ul>
+      {data && (
+        <Pagination
+          page={list.page}
+          pageSize={list.pageSize}
+          total={data.total}
+          noun="rides"
+          onPage={list.setPage}
+          onPageSize={list.setPageSize}
+        />
+      )}
     </div>
   );
 }
