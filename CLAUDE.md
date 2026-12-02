@@ -538,6 +538,14 @@ returns `riderName` and `cancelledAt` for *cancelled* bookings, so the driver ca
 see who cancelled and when — e.g. the same rider who then booked again — instead
 of an anonymous row. The phone (`riderContact`) is still CONFIRMED-only.
 
+`GET /api/rides/mine` (driver) and `GET /api/bookings/mine` (rider) are
+server-side paginated: `page` and `pageSize` (default 20, max 50, anything else is
+a 400), returning the same `{ items, total, page, pageSize }` envelope as the admin
+lists, newest first with an `id` tiebreak. The schema and `Paged<T>` live in
+`src/lib/pagination.ts` (admin keeps its own larger limits). `MyRidesPage` and
+`MyBookingsPage` reuse `useListParams`/`useClampPage`/`Pagination`, so the page lives
+in the URL.
+
 Every state-changing operation (ride created/cancelled/completed, booking
 created/cancelled, cost recalculated) writes one `AuditLog` row
 (`src/lib/auditLog.ts`'s `writeAuditLog`) inside the same transaction as the
