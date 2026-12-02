@@ -1,6 +1,7 @@
 import { BookingStatus, Prisma } from "@prisma/client";
 import { ConflictError, ForbiddenError, NotFoundError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
+import { type PageQuery, pageArgs } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCacheAfter } from "../../lib/searchCache";
@@ -175,14 +176,19 @@ export function cancelBooking(actorId: string, bookingId: string) {
   return invalidateSearchCacheAfter(cancelBookingTransaction(actorId, bookingId));
 }
 
-export async function getMyBookings(riderId: string) {
-  const bookings = await prisma.booking.findMany({
-    where: { riderId },
-    include: { ride: { include: { driver: true, vehicle: true } } },
-    orderBy: { createdAt: "desc" },
-  });
+export async function getMyBookings(riderId: string, query: PageQuery) {
+  const [bookings, total] = await Promise.all([
+    prisma.booking.findMany({
+      where: { riderId },
+      include: { ride: { include: { driver: true, vehicle: true } } },
+      // id breaks ties so rows created in the same instant never straddle pages.
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...pageArgs(query),
+    }),
+    prisma.booking.count({ where: { riderId } }),
+  ]);
 
-  return bookings.map((b) => ({
+  const items = bookings.map((b) => ({
     id: b.id,
     rideId: b.rideId,
     status: b.status,
@@ -208,6 +214,7 @@ export async function getMyBookings(riderId: string) {
           }
         : null,
   }));
+  return { items, total, page: query.page, pageSize: query.pageSize };
 }
 
 export async function getRideBookings(driverId: string, rideId: string) {

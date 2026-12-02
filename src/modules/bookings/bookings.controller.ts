@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import type { PageQuery } from "../../lib/pagination";
 import * as bookingsService from "./bookings.service";
 
 export async function createBookingHandler(req: Request, res: Response) {
@@ -12,7 +13,7 @@ export async function cancelBookingHandler(req: Request, res: Response) {
 }
 
 export async function getMyBookingsHandler(req: Request, res: Response) {
-  const bookings = await bookingsService.getMyBookings(req.user!.sub);
+  const bookings = await bookingsService.getMyBookings(req.user!.sub, req.query as unknown as PageQuery);
   res.status(200).json(bookings);
 }
 
