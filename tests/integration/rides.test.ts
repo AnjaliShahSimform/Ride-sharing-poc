@@ -108,7 +108,6 @@ describe("GET /api/rides/search", () => {
     destLng: 72.88,
     earliestDeparture: "2027-01-01T00:00:00.000Z",
     latestDeparture: "2027-01-01T12:00:00.000Z",
-    radiusKm: 20,
   };
 
   it("returns a ride whose origin, destination, and time window all match", async () => {
