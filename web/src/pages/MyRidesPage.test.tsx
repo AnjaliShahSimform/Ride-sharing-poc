@@ -1,14 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../lib/api";
 import { MyRidesPage } from "./MyRidesPage";
 
-function renderPage() {
+function renderPage(path = "/rides/mine") {
   const queryClient = new QueryClient();
   return render(
     <QueryClientProvider client={queryClient}>
-      <MyRidesPage />
+      <MemoryRouter initialEntries={[path]}>
+        <MyRidesPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -25,9 +28,26 @@ const scheduledRide = {
 
 const cancelledRide = { ...scheduledRide, id: "ride-2", status: "CANCELLED" };
 
+function envelope(items: unknown[], total = items.length, page = 1) {
+  return { items, total, page, pageSize: 20 };
+}
+
+// Routes by URL: the page also fetches each ride's riders, so a plain
+// sequence of mocked responses would be consumed by the wrong request.
+function mockApi(list: (url: string) => unknown) {
+  return vi.spyOn(api, "apiFetch").mockImplementation((async (url: string, options?: { method?: string }) => {
+    if (url.startsWith("/api/rides/mine")) return list(url);
+    if (/^\/api\/rides\/[^/]+\/bookings$/.test(url)) return [];
+    if (options?.method === "PATCH") return { id: "ride-1", status: "CANCELLED" };
+    throw new Error(`unexpected request: ${url}`);
+  }) as never);
+}
+
+afterEach(() => vi.restoreAllMocks());
+
 describe("MyRidesPage", () => {
   it("renders the driver's rides", async () => {
-    vi.spyOn(api, "apiFetch").mockResolvedValue([scheduledRide]);
+    mockApi(() => envelope([scheduledRide]));
 
     renderPage();
 
@@ -35,7 +55,7 @@ describe("MyRidesPage", () => {
   });
 
   it("shows an explicit empty state when there are no rides", async () => {
-    vi.spyOn(api, "apiFetch").mockResolvedValue([]);
+    mockApi(() => envelope([]));
 
     renderPage();
 
@@ -43,7 +63,7 @@ describe("MyRidesPage", () => {
   });
 
   it("shows cancel/complete buttons only for a SCHEDULED ride", async () => {
-    vi.spyOn(api, "apiFetch").mockResolvedValue([scheduledRide, cancelledRide]);
+    mockApi(() => envelope([scheduledRide, cancelledRide]));
 
     renderPage();
     await waitFor(() => {
@@ -58,19 +78,53 @@ describe("MyRidesPage", () => {
   });
 
   it("cancels a ride and refetches the list", async () => {
-    const apiFetchMock = vi
-      .spyOn(api, "apiFetch")
-      .mockResolvedValueOnce([scheduledRide])
-      .mockResolvedValueOnce({ id: "ride-1", status: "CANCELLED" })
-      .mockResolvedValueOnce([cancelledRide]);
+    let rides = [scheduledRide];
+    const apiFetchMock = mockApi(() => envelope(rides));
 
     renderPage();
     await waitFor(() => {
       expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0);
     });
+    rides = [cancelledRide];
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(await screen.findByText("CANCELLED")).toBeInTheDocument();
-    expect(apiFetchMock).toHaveBeenNthCalledWith(2, "/api/rides/ride-1/cancel", { method: "PATCH" });
+    expect(apiFetchMock).toHaveBeenCalledWith("/api/rides/ride-1/cancel", { method: "PATCH" });
+  });
+
+  it("requests page 1 with the default page size", async () => {
+    const apiFetchMock = mockApi(() => envelope([scheduledRide]));
+
+    renderPage();
+    await screen.findByText(/Ahmedabad/);
+
+    expect(apiFetchMock).toHaveBeenCalledWith("/api/rides/mine?page=1&pageSize=20");
+  });
+
+  it("shows the range and moves to the next page", async () => {
+    const apiFetchMock = mockApi((url) =>
+      url.includes("page=2") ? envelope([cancelledRide], 45, 2) : envelope([scheduledRide], 45),
+    );
+
+    renderPage();
+    expect(await screen.findByText("Showing 1–20 of 45 rides")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    await waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith("/api/rides/mine?page=2&pageSize=20");
+    });
+  });
+
+  it("jumps to the last real page when the page is past the end", async () => {
+    const apiFetchMock = mockApi((url) =>
+      url.includes("page=3") ? envelope([], 25, 3) : envelope([scheduledRide], 25, 2),
+    );
+
+    renderPage("/rides/mine?page=3");
+
+    await waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith("/api/rides/mine?page=2&pageSize=20");
+    });
+    expect(await screen.findByText(/Ahmedabad/)).toBeInTheDocument();
   });
 });
