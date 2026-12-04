@@ -41,3 +41,17 @@ export function resolveSeedSettings(input: {
   }
   return { password: supplied, local: false, target };
 }
+
+// The `where` for the seed's auditLog.deleteMany. Locally the seeded users'
+// own actions are cleared too. On a non-local database it must match only audit
+// rows about the old demo rides/bookings/vehicles: the seeded admin account is
+// the real production admin, and clearing by actorId would erase its audit trail.
+export function auditCleanupWhere(input: {
+  local: boolean;
+  seededUserIds: string[];
+  entityIds: string[];
+}) {
+  const byEntity = { entityId: { in: input.entityIds } };
+  if (!input.local) return byEntity;
+  return { OR: [{ actorId: { in: input.seededUserIds } }, byEntity] };
+}

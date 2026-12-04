@@ -3,7 +3,7 @@ import { CreateBucketCommand, DeleteObjectCommand, HeadBucketCommand, PutObjectC
 import { Prisma, PrismaClient, Role, RideStatus, BookingStatus, VehicleStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
-import { resolveSeedSettings } from "./seedSettings";
+import { auditCleanupWhere, resolveSeedSettings } from "./seedSettings";
 
 // Not `override`: a variable exported in the shell (say an explicit DATABASE_URL
 // to seed a different database) still wins over .env, as it always has for the
@@ -463,8 +463,8 @@ async function main() {
   // Re-running the seed must not pile up duplicates: clear everything these
   // seeded drivers own, children before parents (FK order), plus the audit
   // trail for it. AuditLog has no foreign keys, so it is matched by the ids it
-  // refers to and by the seeded users who acted. OutboxEvent is deliberately
-  // never seeded — a running email relay would try to send it for real.
+  // refers to and, on a local database only, by the seeded users who acted.
+  // OutboxEvent is deliberately never seeded — a running email relay would try to send it for real.
   const oldRides = await prisma.ride.findMany({ where: { driverId: { in: seededDriverIds } }, select: { id: true } });
   const oldBookings = await prisma.booking.findMany({ where: { rideId: { in: oldRides.map((r) => r.id) } }, select: { id: true } });
   const oldVehicles = await prisma.vehicle.findMany({ where: { ownerId: { in: seededDriverIds } }, select: { id: true } });
@@ -473,12 +473,11 @@ async function main() {
     select: { storageKey: true },
   });
   await prisma.auditLog.deleteMany({
-    where: {
-      OR: [
-        { actorId: { in: seededUserIds } },
-        { entityId: { in: [...oldRides, ...oldBookings, ...oldVehicles].map((row) => row.id) } },
-      ],
-    },
+    where: auditCleanupWhere({
+      local: settings.local,
+      seededUserIds,
+      entityIds: [...oldRides, ...oldBookings, ...oldVehicles].map((row) => row.id),
+    }),
   });
   await prisma.booking.deleteMany({ where: { ride: { driverId: { in: seededDriverIds } } } });
   await prisma.ride.deleteMany({ where: { driverId: { in: seededDriverIds } } }); // cascades RideVehicle

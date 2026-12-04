@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveSeedSettings } from "../../prisma/seedSettings";
+import { auditCleanupWhere, resolveSeedSettings } from "../../prisma/seedSettings";
 
 // Unit test only — pure settings resolution, never touches a database.
 const LOCAL = "postgresql://postgres:postgres@localhost:5433/ride_sharing";
@@ -101,5 +101,25 @@ describe("resolveSeedSettings: non-local database", () => {
     expect(() =>
       resolveSeedSettings({ databaseUrl, argv: ARGV, env: {} }),
     ).toThrow(FLAG);
+  });
+});
+
+describe("auditCleanupWhere", () => {
+  const seededUserIds = ["u1", "u2"];
+  const entityIds = ["r1", "b1"];
+
+  it("on a local database keeps the broad filter (seeded actors or old entities)", () => {
+    expect(auditCleanupWhere({ local: true, seededUserIds, entityIds })).toEqual({
+      OR: [
+        { actorId: { in: seededUserIds } },
+        { entityId: { in: entityIds } },
+      ],
+    });
+  });
+
+  it("on a non-local database matches old entities only, with no actorId anywhere", () => {
+    const where = auditCleanupWhere({ local: false, seededUserIds, entityIds });
+    expect(where).toEqual({ entityId: { in: entityIds } });
+    expect(JSON.stringify(where)).not.toContain("actorId");
   });
 });
