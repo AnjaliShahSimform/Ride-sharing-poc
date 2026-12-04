@@ -557,6 +557,27 @@ sync with what actually happened.
 - **Running the integration suite empties the dev database** (`resetDb()` wipes every
   user/ride/booking in the same `ride_sharing` DB `npm run dev` uses). Re-seed with
   `npm run db:seed` afterwards.
+- **`resetDb()` refuses non-local databases.** It calls `assertLocalDatabase(env.DATABASE_URL)`
+  (`src/lib/dbTarget.ts`, host must be `localhost`/`127.0.0.1`/`[::1]`) before deleting anything,
+  so a mis-pointed `.env` can no longer empty a hosted database (the suite did empty the
+  production Neon DB on 2 Dec).
+- **Seeding production.** `prisma/seed.ts` calls `resolveSeedSettings` (`prisma/seedSettings.ts`)
+  before it connects. A local `DATABASE_URL` behaves as always (password `password123`, or
+  `SEED_PASSWORD` if set). A non-local one is refused unless `--confirm-production` is passed
+  *and* `SEED_PASSWORD` is at least 12 characters, so no known password is left on a hosted
+  database. The exact command:
+
+  ```bash
+  DATABASE_URL="<neon url>" DIRECT_URL="<neon direct url>" SEED_PASSWORD="<12+ chars>" npm run db:seed -- --confirm-production
+  ```
+
+  Notes: a shell `DATABASE_URL` beats `.env` for the seed (it loads dotenv without
+  `override`); the seed only touches the demo users' own rows (upserts, nothing is
+  deleted); the demo rides are visible to and bookable by real riders and nothing removes
+  them; the two pending demo vehicles upload placeholder documents to whatever `S3_*`
+  points at (skipped if unset); the admin stays `admin@example.com` with the supplied
+  password. The users are upserted with `update: {}`, so an account that already exists
+  keeps its old password.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.
 - This codebase follows strict TDD: a failing test is written and run first, then the minimal implementation, then refactor. Follow the same discipline for new endpoints.

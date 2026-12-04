@@ -3,6 +3,7 @@ import { CreateBucketCommand, DeleteObjectCommand, HeadBucketCommand, PutObjectC
 import { Prisma, PrismaClient, Role, RideStatus, BookingStatus, VehicleStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
+import { resolveSeedSettings } from "./seedSettings";
 
 // Not `override`: a variable exported in the shell (say an explicit DATABASE_URL
 // to seed a different database) still wins over .env, as it always has for the
@@ -11,7 +12,6 @@ dotenv.config();
 
 const prisma = new PrismaClient();
 const SALT_ROUNDS = 10;
-const SEED_PASSWORD = "password123";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.now();
@@ -98,7 +98,7 @@ function placeholderPdf(lines: string[]): Buffer {
 }
 
 // ---------------------------------------------------------------------------
-// Users. Every account shares SEED_PASSWORD. ADMIN has no self-service signup
+// Users. Every account shares one password (see seedSettings.ts). ADMIN has no self-service signup
 // path (auth.schemas.ts's signupSchema only accepts DRIVER/RIDER), so this
 // seed is where the admin account gets created. Every user holds exactly one
 // role: an account is a driver, a rider or the admin, never a mix.
@@ -435,7 +435,15 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
 }
 
 async function main() {
-  const passwordHash = await bcrypt.hash(SEED_PASSWORD, SALT_ROUNDS);
+  // First thing, before any query: refuses a non-local database unless it was
+  // asked for explicitly with a strong password (see prisma/seedSettings.ts).
+  const settings = resolveSeedSettings({
+    databaseUrl: process.env.DATABASE_URL,
+    argv: process.argv,
+    env: process.env,
+  });
+  console.log(`Seeding ${settings.target}`);
+  const passwordHash = await bcrypt.hash(settings.password, SALT_ROUNDS);
 
   const ids = {} as Record<UserKey, string>;
   for (const key of Object.keys(USER_DEFS) as UserKey[]) {
@@ -622,7 +630,11 @@ async function main() {
   console.log("  Drivers: dara / ravi / priya / kiran / meera / vikram / aditi .driver@example.com");
   console.log("  Riders:  rina / sam / neha / arjun / isha / rohan / tanvi / karan .rider@example.com");
   console.log("  Admin:   admin@example.com");
-  console.log(`  Password for all: ${SEED_PASSWORD}`);
+  console.log(
+    settings.local
+      ? `  Password for all: ${settings.password}`
+      : "  Password for all: the SEED_PASSWORD you supplied (not printed).",
+  );
   console.log("  Vehicles: kiran's Nexon and aditi's Kiger are PENDING (admin review queue); vikram's Ertiga is REJECTED.");
   console.log(`  Pending-vehicle documents: ${documentNote}.`);
   if (!documentRows.length) {
