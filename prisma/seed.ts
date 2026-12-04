@@ -3,6 +3,7 @@ import { CreateBucketCommand, DeleteObjectCommand, HeadBucketCommand, PutObjectC
 import { Prisma, PrismaClient, Role, RideStatus, BookingStatus, VehicleStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
+import { auditCleanupWhere, resolveSeedSettings } from "./seedSettings";
 
 // Not `override`: a variable exported in the shell (say an explicit DATABASE_URL
 // to seed a different database) still wins over .env, as it always has for the
@@ -11,7 +12,6 @@ dotenv.config();
 
 const prisma = new PrismaClient();
 const SALT_ROUNDS = 10;
-const SEED_PASSWORD = "password123";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.now();
@@ -98,7 +98,7 @@ function placeholderPdf(lines: string[]): Buffer {
 }
 
 // ---------------------------------------------------------------------------
-// Users. Every account shares SEED_PASSWORD. ADMIN has no self-service signup
+// Users. Every account shares one password (see seedSettings.ts). ADMIN has no self-service signup
 // path (auth.schemas.ts's signupSchema only accepts DRIVER/RIDER), so this
 // seed is where the admin account gets created. Every user holds exactly one
 // role: an account is a driver, a rider or the admin, never a mix.
@@ -435,7 +435,15 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
 }
 
 async function main() {
-  const passwordHash = await bcrypt.hash(SEED_PASSWORD, SALT_ROUNDS);
+  // First thing, before any query: refuses a non-local database unless it was
+  // asked for explicitly with a strong password (see prisma/seedSettings.ts).
+  const settings = resolveSeedSettings({
+    databaseUrl: process.env.DATABASE_URL,
+    argv: process.argv,
+    env: process.env,
+  });
+  console.log(`Seeding ${settings.target}`);
+  const passwordHash = await bcrypt.hash(settings.password, SALT_ROUNDS);
 
   const ids = {} as Record<UserKey, string>;
   for (const key of Object.keys(USER_DEFS) as UserKey[]) {
@@ -455,8 +463,8 @@ async function main() {
   // Re-running the seed must not pile up duplicates: clear everything these
   // seeded drivers own, children before parents (FK order), plus the audit
   // trail for it. AuditLog has no foreign keys, so it is matched by the ids it
-  // refers to and by the seeded users who acted. OutboxEvent is deliberately
-  // never seeded — a running email relay would try to send it for real.
+  // refers to and, on a local database only, by the seeded users who acted.
+  // OutboxEvent is deliberately never seeded — a running email relay would try to send it for real.
   const oldRides = await prisma.ride.findMany({ where: { driverId: { in: seededDriverIds } }, select: { id: true } });
   const oldBookings = await prisma.booking.findMany({ where: { rideId: { in: oldRides.map((r) => r.id) } }, select: { id: true } });
   const oldVehicles = await prisma.vehicle.findMany({ where: { ownerId: { in: seededDriverIds } }, select: { id: true } });
@@ -465,12 +473,11 @@ async function main() {
     select: { storageKey: true },
   });
   await prisma.auditLog.deleteMany({
-    where: {
-      OR: [
-        { actorId: { in: seededUserIds } },
-        { entityId: { in: [...oldRides, ...oldBookings, ...oldVehicles].map((row) => row.id) } },
-      ],
-    },
+    where: auditCleanupWhere({
+      local: settings.local,
+      seededUserIds,
+      entityIds: [...oldRides, ...oldBookings, ...oldVehicles].map((row) => row.id),
+    }),
   });
   await prisma.booking.deleteMany({ where: { ride: { driverId: { in: seededDriverIds } } } });
   await prisma.ride.deleteMany({ where: { driverId: { in: seededDriverIds } } }); // cascades RideVehicle
@@ -622,7 +629,11 @@ async function main() {
   console.log("  Drivers: dara / ravi / priya / kiran / meera / vikram / aditi .driver@example.com");
   console.log("  Riders:  rina / sam / neha / arjun / isha / rohan / tanvi / karan .rider@example.com");
   console.log("  Admin:   admin@example.com");
-  console.log(`  Password for all: ${SEED_PASSWORD}`);
+  console.log(
+    settings.local
+      ? `  Password for all: ${settings.password}`
+      : "  Password for all: the SEED_PASSWORD you supplied (not printed).",
+  );
   console.log("  Vehicles: kiran's Nexon and aditi's Kiger are PENDING (admin review queue); vikram's Ertiga is REJECTED.");
   console.log(`  Pending-vehicle documents: ${documentNote}.`);
   if (!documentRows.length) {

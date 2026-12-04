@@ -557,6 +557,56 @@ sync with what actually happened.
 - **Running the integration suite empties the dev database** (`resetDb()` wipes every
   user/ride/booking in the same `ride_sharing` DB `npm run dev` uses). Re-seed with
   `npm run db:seed` afterwards.
+- **`resetDb()` refuses non-local databases.** It calls `assertLocalDatabase(env.DATABASE_URL)`
+  (`src/lib/dbTarget.ts`, host must be `localhost`/`127.0.0.1`/`[::1]`) before deleting anything,
+  so a mis-pointed `.env` can no longer empty a hosted database (the suite did empty the
+  production Neon DB on 2 Dec).
+- **Seeding production.** `prisma/seed.ts` calls `resolveSeedSettings` (`prisma/seedSettings.ts`)
+  before it connects. A local `DATABASE_URL` behaves as always (password `password123`, or
+  `SEED_PASSWORD` if set). A non-local one is refused unless `--confirm-production` is passed
+  *and* `SEED_PASSWORD` is at least 12 characters, so no known password is left on a hosted
+  database. The exact command:
+
+  ```bash
+  DATABASE_URL="<neon url>" DIRECT_URL="<neon direct url>" SEED_PASSWORD="<12+ chars>" npm run db:seed -- --confirm-production
+  ```
+
+  Notes: a shell `DATABASE_URL` beats `.env` for the seed (it loads dotenv without
+  `override`). The seed is not purely additive: the demo users are upserted (with
+  `update: {}`, so an account that already exists keeps its old password), but on **every
+  run** the demo drivers' rides, bookings and vehicles are deleted and recreated, along
+  with the S3 objects of their old vehicle documents. That also removes any bookings real
+  riders made on those demo rides, and the audit rows about those rides, bookings and
+  vehicles (matched by `entityId`). On a **non-local** database that `entityId` match is the
+  *only* audit cleanup (`auditCleanupWhere` in `seedSettings.ts`), so the real admin's and
+  every other account's own audit rows (`actorId`) are never deleted by a re-run; on
+  localhost the broader cleanup, which also clears audit rows by the seeded users as
+  actors, still applies. Between seed runs nothing removes the demo rides: they are
+  visible to and bookable by real riders. The two pending demo vehicles upload placeholder
+  documents to whatever `S3_*` points at (skipped if unset). The admin stays
+  `admin@example.com` with the supplied password. Apart from the demo drivers' rides,
+  vehicles and the bookings on those rides (including real riders'), and the audit rows
+  about them, nothing is deleted.
+
+  Operator warnings for a production run:
+  - **Demo emails bounce.** Seeded `SCHEDULED` demo rides with confirmed demo riders are
+    auto-completed by `closeExpiredRides` after they depart, which sends "ride completed"
+    emails to `@example.com` addresses through the real SMTP provider (bounces, uses up the
+    daily quota, hurts sender reputation).
+  - **Existing demo accounts keep their old password.** The upsert uses `update: {}`, so if a
+    demo email already exists (an old `password123` row, or someone who signed up with that
+    public address) it keeps its password and roles, although the summary still says the
+    password is the one you supplied.
+  - **Shell history.** The command above puts the database URL and `SEED_PASSWORD` inline, so
+    both land in your shell history; prefix it with a space (with `HISTCONTROL=ignorespace`)
+    or read the values from a file or `read -s`.
+  - **`prisma migrate reset` is not guarded.** `package.json` hooks the seed into Prisma, and
+    `npx prisma migrate reset` (or accepting the reset prompt of `migrate dev`) aimed at a
+    hosted database drops every table *before* the seed's guard runs. Never run either with a
+    production `DATABASE_URL` in the environment.
+  - **"Local" means the hostname only.** A tunnel to a hosted database on `localhost`, or a
+    stray shell `DATABASE_URL` pointing at another project's local Postgres, counts as local;
+    read the `Seeding <host>/<db>` line the seed prints before trusting a run.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.
 - This codebase follows strict TDD: a failing test is written and run first, then the minimal implementation, then refactor. Follow the same discipline for new endpoints.
