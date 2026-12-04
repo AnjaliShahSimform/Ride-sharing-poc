@@ -572,12 +572,17 @@ sync with what actually happened.
   ```
 
   Notes: a shell `DATABASE_URL` beats `.env` for the seed (it loads dotenv without
-  `override`); the seed only touches the demo users' own rows (upserts, nothing is
-  deleted); the demo rides are visible to and bookable by real riders and nothing removes
-  them; the two pending demo vehicles upload placeholder documents to whatever `S3_*`
-  points at (skipped if unset); the admin stays `admin@example.com` with the supplied
-  password. The users are upserted with `update: {}`, so an account that already exists
-  keeps its old password.
+  `override`). The seed is not purely additive: the demo users are upserted (with
+  `update: {}`, so an account that already exists keeps its old password), but on **every
+  run** the demo drivers' rides, bookings, vehicles and the audit rows tied to them (by
+  `actorId` or `entityId`) are deleted and recreated, along with the S3 objects of their old
+  vehicle documents. That also removes any bookings real riders made on those demo rides
+  (and their audit rows), so re-running on production wipes real activity on the demo
+  rides. Between seed runs nothing removes the demo rides: they are visible to and bookable
+  by real riders. The two pending demo vehicles upload placeholder documents to whatever
+  `S3_*` points at (skipped if unset). The admin stays `admin@example.com` with the supplied
+  password. Everything else is left alone: only rows owned by the demo drivers (and the
+  bookings on their rides) are deleted.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.
 - This codebase follows strict TDD: a failing test is written and run first, then the minimal implementation, then refactor. Follow the same discipline for new endpoints.
