@@ -587,6 +587,26 @@ sync with what actually happened.
   `admin@example.com` with the supplied password. Apart from the demo drivers' rides,
   vehicles and the bookings on those rides (including real riders'), and the audit rows
   about them, nothing is deleted.
+
+  Operator warnings for a production run:
+  - **Demo emails bounce.** Seeded `SCHEDULED` demo rides with confirmed demo riders are
+    auto-completed by `closeExpiredRides` after they depart, which sends "ride completed"
+    emails to `@example.com` addresses through the real SMTP provider (bounces, uses up the
+    daily quota, hurts sender reputation).
+  - **Existing demo accounts keep their old password.** The upsert uses `update: {}`, so if a
+    demo email already exists (an old `password123` row, or someone who signed up with that
+    public address) it keeps its password and roles, although the summary still says the
+    password is the one you supplied.
+  - **Shell history.** The command above puts the database URL and `SEED_PASSWORD` inline, so
+    both land in your shell history; prefix it with a space (with `HISTCONTROL=ignorespace`)
+    or read the values from a file or `read -s`.
+  - **`prisma migrate reset` is not guarded.** `package.json` hooks the seed into Prisma, and
+    `npx prisma migrate reset` (or accepting the reset prompt of `migrate dev`) aimed at a
+    hosted database drops every table *before* the seed's guard runs. Never run either with a
+    production `DATABASE_URL` in the environment.
+  - **"Local" means the hostname only.** A tunnel to a hosted database on `localhost`, or a
+    stray shell `DATABASE_URL` pointing at another project's local Postgres, counts as local;
+    read the `Seeding <host>/<db>` line the seed prints before trusting a run.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.
 - This codebase follows strict TDD: a failing test is written and run first, then the minimal implementation, then refactor. Follow the same discipline for new endpoints.
