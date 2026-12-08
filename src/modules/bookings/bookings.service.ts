@@ -123,8 +123,8 @@ async function bookSeatTransaction(rideId: string, riderId: string, input: Creat
       ride: rideRow,
       driver,
       rider,
-      costShare: price,
-      seatsAvailable: freeSeatsOnStretch(ride.totalSeats, after, from.position, to.position),
+      booking: { seats: input.seats, price, fromLabel: from.label, toLabel: to.label },
+      seatsLeft: freeSeatsOnStretch(ride.totalSeats, after, from.position, to.position),
     });
 
     return booking;
@@ -212,6 +212,7 @@ async function cancelBookingTransaction(actorId: string, bookingId: string) {
       driver: booking.ride.driver,
       rider: booking.rider,
       cancelledBy: booking.riderId === actorId ? "RIDER" : "DRIVER",
+      segment: { fromLabel: booking.fromLabel, toLabel: booking.toLabel },
     });
 
     return cancelled;
@@ -238,7 +239,11 @@ export async function getMyBookings(riderId: string, query: PageQuery) {
     id: b.id,
     rideId: b.rideId,
     status: b.status,
-    costShare: b.price,
+    seats: b.seats,
+    unitPrice: b.unitPrice,
+    price: b.price,
+    fromLabel: b.fromLabel,
+    toLabel: b.toLabel,
     createdAt: b.createdAt,
     ride: {
       originLabel: b.ride.originLabel,
@@ -281,7 +286,11 @@ export async function getRideBookings(driverId: string, rideId: string) {
   return bookings.map((b) => ({
     id: b.id,
     status: b.status,
-    costShare: b.price,
+    seats: b.seats,
+    unitPrice: b.unitPrice,
+    price: b.price,
+    fromLabel: b.fromLabel,
+    toLabel: b.toLabel,
     createdAt: b.createdAt,
     cancelledAt: b.cancelledAt,
     // Phone stays CONFIRMED-only. The name alone is also given for a cancelled

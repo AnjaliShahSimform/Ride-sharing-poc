@@ -140,3 +140,32 @@ describe("GET /api/admin/audit-logs", () => {
     expect(res.body.total).toBe(1);
   });
 });
+
+describe("GET /api/admin/rides/:id/bookings", () => {
+  it("returns seats, unitPrice, price and the stretch labels, no costShare", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const ride = await driver
+      .post("/api/rides")
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send(validRide);
+    expect(ride.status).toBe(201);
+    const rider = await signup("rider@example.com", "RIDER");
+    const booked = await rider
+      .post(`/api/rides/${ride.body.id}/bookings`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send({ seats: 2 });
+    expect(booked.status).toBe(201);
+    const admin = await createAdminAndLogin();
+
+    const res = await admin.get(`/api/admin/rides/${ride.body.id}/bookings`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    const item = res.body[0];
+    expect(item).toMatchObject({ seats: 2, fromLabel: "Ahmedabad", toLabel: "Mumbai", status: "CONFIRMED" });
+    expect(Number(item.unitPrice)).toBe(1200);
+    expect(Number(item.price)).toBe(2400);
+    expect(item).not.toHaveProperty("costShare");
+    expect(item.rider).toMatchObject({ name: "Rina Rider", email: "rider@example.com" });
+  });
+});

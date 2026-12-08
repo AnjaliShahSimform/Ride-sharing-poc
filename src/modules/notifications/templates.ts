@@ -15,16 +15,19 @@ export interface TemplateVars {
     riderName: string;
     driverName: string;
     driverPhone: string;
-    costShare: string;
-    ride: RideSummary;
+    seats: number;
+    price: string; // fixed total for all the booked seats
+    ride: RideSummary; // originLabel/destLabel are the booking's own stretch
   };
   // To the driver whose ride just got a booking.
   BOOKING_RECEIVED: {
     driverName: string;
     riderName: string;
     riderPhone: string;
-    seatsAvailable: number;
-    ride: RideSummary;
+    seats: number;
+    price: string; // fixed total for all the booked seats
+    seatsLeft: number; // free seats left on the booked stretch
+    ride: RideSummary; // originLabel/destLabel are the booking's own stretch
   };
   // To whichever party did NOT cancel.
   BOOKING_CANCELLED: {
@@ -77,6 +80,16 @@ function rideLine(ride: RideSummary): string {
   return `${ride.originLabel} → ${ride.destLabel}, ${formatDeparture(ride.departureTime)}`;
 }
 
+function seatsText(seats: number): string {
+  return `${seats} ${seats === 1 ? "seat" : "seats"}`;
+}
+
+// Whole rupees stay bare ("₹760"); anything with paise gets two decimals.
+function rupees(amount: string): string {
+  const n = Number(amount);
+  return `₹${Number.isInteger(n) ? n : n.toFixed(2)}`;
+}
+
 // Builds both bodies from the same lines so text and HTML can't drift apart.
 function compose(subject: string, greetingName: string, lines: string[]): RenderedEmail {
   const text = [`Hi ${greetingName},`, "", ...lines, "", "— Ride Share"].join("\n");
@@ -92,12 +105,12 @@ const renderers: { [T in TemplateName]: (vars: TemplateVars[T]) => RenderedEmail
     compose("Your ride booking is confirmed", v.riderName, [
       `You're booked on ${rideLine(v.ride)}.`,
       `Driver: ${v.driverName}, phone ${v.driverPhone}.`,
-      `Your current cost share is ₹${v.costShare} (it may change as other riders join or leave).`,
+      `Your booking: ${seatsText(v.seats)}, total ${rupees(v.price)}.`,
     ]),
   BOOKING_RECEIVED: (v) =>
     compose("New booking on your ride", v.driverName, [
-      `${v.riderName} (phone ${v.riderPhone}) booked a seat on ${rideLine(v.ride)}.`,
-      `Seats still available: ${v.seatsAvailable}.`,
+      `${v.riderName} (phone ${v.riderPhone}) booked ${seatsText(v.seats)} (total ${rupees(v.price)}) on ${rideLine(v.ride)}.`,
+      `Seats still available on that stretch: ${v.seatsLeft}.`,
     ]),
   BOOKING_CANCELLED: (v) =>
     compose("A booking was cancelled", v.recipientName, [

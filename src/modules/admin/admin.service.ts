@@ -91,7 +91,11 @@ export async function getAllRides(query: AdminRidesQuery): Promise<Paged<unknown
 export interface AdminRideBooking {
   id: string;
   status: "CONFIRMED" | "CANCELLED";
-  costShare: Prisma.Decimal;
+  seats: number;
+  unitPrice: Prisma.Decimal;
+  price: Prisma.Decimal;
+  fromLabel: string;
+  toLabel: string;
   createdAt: Date;
   cancelledAt: Date | null;
   rider: { id: string; name: string; email: string; phone: string };
@@ -112,14 +116,17 @@ export async function getRideBookings(rideId: string): Promise<AdminRideBooking[
     select: {
       id: true,
       status: true,
+      seats: true,
+      unitPrice: true,
       price: true,
+      fromLabel: true,
+      toLabel: true,
       createdAt: true,
       cancelledAt: true,
       rider: { select: { id: true, name: true, email: true, phone: true } },
     },
   });
-  // The response key stays `costShare` until the booking response shape changes.
-  return bookings.map(({ price, ...b }) => ({ ...b, costShare: price }));
+  return bookings;
 }
 
 export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>> {

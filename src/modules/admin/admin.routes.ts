@@ -84,7 +84,7 @@ adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(get
  * /api/admin/rides/{id}/bookings:
  *   get:
  *     summary: List every booking on a ride, confirmed and cancelled, oldest first (admin only)
- *     description: Includes the rider's name, email and phone for every booking, cancelled ones too. Not paginated — bounded by the ride's seat count plus its cancelled bookings.
+ *     description: Each booking shows its stretch, seats, per-seat `unitPrice` and total `price`, plus the rider's name, email and phone, cancelled ones too. Not paginated — bounded by the ride's seat count plus its cancelled bookings.
  *     tags: [Admin]
  *     security: [{ cookieAuth: [] }]
  *     parameters:
@@ -101,7 +101,11 @@ adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(get
  *                 properties:
  *                   id: { type: string, format: uuid }
  *                   status: { type: string, enum: [CONFIRMED, CANCELLED] }
- *                   costShare: { type: string, description: Decimal rupees, e.g. "250" }
+ *                   seats: { type: integer }
+ *                   fromLabel: { type: string, description: "Snapshot of the pickup stop's label" }
+ *                   toLabel: { type: string, description: "Snapshot of the drop stop's label" }
+ *                   unitPrice: { type: string, description: 'Per-seat price, decimal rupees, e.g. "200"' }
+ *                   price: { type: string, description: 'Total for the booking, unitPrice x seats, e.g. "400"' }
  *                   createdAt: { type: string, format: date-time }
  *                   cancelledAt: { type: string, format: date-time, nullable: true }
  *                   rider:

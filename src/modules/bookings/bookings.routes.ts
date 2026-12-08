@@ -20,7 +20,11 @@ bookingsRouter.use(requireAuth, writeLimiter);
  *         id: { type: string, format: uuid }
  *         rideId: { type: string, format: uuid }
  *         status: { type: string, enum: [CONFIRMED, CANCELLED] }
- *         costShare: { type: string, description: "This rider's share of the ride's estimatedCost, recalculated whenever the confirmed-rider count changes" }
+ *         seats: { type: integer, description: "Number of seats booked (1-8)" }
+ *         fromLabel: { type: string, description: "Snapshot of the pickup stop's label" }
+ *         toLabel: { type: string, description: "Snapshot of the drop stop's label" }
+ *         unitPrice: { type: string, description: "Per-seat price fixed when booked, decimal as a string" }
+ *         price: { type: string, description: "Total for the booking, unitPrice x seats, decimal as a string; never recalculated" }
  *         createdAt: { type: string, format: date-time }
  */
 
@@ -29,7 +33,7 @@ bookingsRouter.use(requireAuth, writeLimiter);
  * /api/bookings/mine:
  *   get:
  *     summary: Get the authenticated rider's own bookings (any status)
- *     description: Driver contact info (name, phone) is included only for CONFIRMED bookings — never for CANCELLED ones. Paginated, newest first.
+ *     description: Each item has the booked stretch (`fromLabel`, `toLabel`), `seats`, per-seat `unitPrice` and total `price`. Driver contact info (name, phone) is included only for CONFIRMED bookings — never for CANCELLED ones. Paginated, newest first.
  *     tags: [Bookings]
  *     security: [{ cookieAuth: [] }]
  *     parameters:
@@ -55,7 +59,7 @@ bookingsRouter.get("/mine", validateQuery(pageQuerySchema), asyncHandler(getMyBo
  * /api/bookings/{id}/cancel:
  *   patch:
  *     summary: Cancel a booking
- *     description: Callable by either the booking's own rider or the ride's driver — no one else. Returns the seat to availability and recalculates the remaining confirmed riders' cost shares, unless the ride is no longer SCHEDULED (e.g. already completed), in which case this returns 409. Also returns 409 on or after the ride's day of departure (00:00 IST on its date), for the rider and the driver alike.
+ *     description: Callable by either the booking's own rider or the ride's driver — no one else. Returns the booking's seats to availability on its own stretch (other bookings' prices are fixed and unchanged), unless the ride is no longer SCHEDULED (e.g. already completed), in which case this returns 409. Also returns 409 on or after the ride's day of departure (00:00 IST on its date), for the rider and the driver alike.
  *     tags: [Bookings]
  *     security: [{ cookieAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]

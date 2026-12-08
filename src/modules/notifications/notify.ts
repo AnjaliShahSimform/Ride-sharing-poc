@@ -8,60 +8,84 @@ import type { RideSummary } from "./templates";
 // Contact details (name/phone) go only to the other party of a CONFIRMED
 // booking, and every email goes only to that user's own address.
 
-function rideSummary(ride: Pick<Ride, "originLabel" | "destLabel" | "departureTime">): RideSummary {
+// A booking covers a stretch of the ride, so every email about it names that
+// stretch's stops rather than the ride's whole route.
+function stretchSummary(
+  ride: Pick<Ride, "departureTime">,
+  stretch: { fromLabel: string; toLabel: string },
+): RideSummary {
   return {
-    originLabel: ride.originLabel,
-    destLabel: ride.destLabel,
+    originLabel: stretch.fromLabel,
+    destLabel: stretch.toLabel,
     departureTime: ride.departureTime.toISOString(),
   };
 }
 
 export async function notifyBookingCreated(
   tx: Prisma.TransactionClient,
-  args: { ride: Ride; driver: User; rider: User; costShare: Prisma.Decimal; seatsAvailable: number },
+  args: {
+    ride: Ride;
+    driver: User;
+    rider: User;
+    booking: { seats: number; price: Prisma.Decimal; fromLabel: string; toLabel: string };
+    seatsLeft: number;
+  },
 ) {
-  const { ride, driver, rider } = args;
+  const { ride, driver, rider, booking } = args;
+  const summary = stretchSummary(ride, booking);
   await enqueueEmail(tx, "BOOKING_CONFIRMED", rider.email, {
     riderName: rider.name,
     driverName: driver.name,
     driverPhone: driver.phone,
-    costShare: args.costShare.toString(),
-    ride: rideSummary(ride),
+    seats: booking.seats,
+    price: booking.price.toString(),
+    ride: summary,
   });
   await enqueueEmail(tx, "BOOKING_RECEIVED", driver.email, {
     driverName: driver.name,
     riderName: rider.name,
     riderPhone: rider.phone,
-    seatsAvailable: args.seatsAvailable,
-    ride: rideSummary(ride),
+    seats: booking.seats,
+    price: booking.price.toString(),
+    seatsLeft: args.seatsLeft,
+    ride: summary,
   });
 }
 
 // Tells whichever party did NOT cancel.
 export async function notifyBookingCancelled(
   tx: Prisma.TransactionClient,
-  args: { ride: Ride; driver: User; rider: User; cancelledBy: "RIDER" | "DRIVER" },
+  args: {
+    ride: Ride;
+    driver: User;
+    rider: User;
+    cancelledBy: "RIDER" | "DRIVER";
+    segment: { fromLabel: string; toLabel: string };
+  },
 ) {
-  const { ride, driver, rider, cancelledBy } = args;
+  const { ride, driver, rider, cancelledBy, segment } = args;
   const recipient = cancelledBy === "RIDER" ? driver : rider;
   const other = cancelledBy === "RIDER" ? rider : driver;
   await enqueueEmail(tx, "BOOKING_CANCELLED", recipient.email, {
     recipientName: recipient.name,
     otherName: other.name,
     cancelledBy,
-    ride: rideSummary(ride),
+    ride: stretchSummary(ride, segment),
   });
 }
 
 export async function notifyRideTransition(
   tx: Prisma.TransactionClient,
-  args: { template: "RIDE_CANCELLED" | "RIDE_COMPLETED"; ride: Ride; driver: User; riders: User[] },
+  args: { template: "RIDE_CANCELLED" | "RIDE_COMPLETED"; ride: Ride;
+    driver: User;
+    bookings: Array<{ rider: User; fromLabel: string; toLabel: string }>;
+  },
 ) {
-  for (const rider of args.riders) {
-    await enqueueEmail(tx, args.template, rider.email, {
-      riderName: rider.name,
+  for (const booking of args.bookings) {
+    await enqueueEmail(tx, args.template, booking.rider.email, {
+      riderName: booking.rider.name,
       driverName: args.driver.name,
-      ride: rideSummary(args.ride),
+      ride: stretchSummary(args.ride, booking),
     });
   }
 }

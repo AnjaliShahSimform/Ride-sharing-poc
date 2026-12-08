@@ -415,7 +415,7 @@ async function transitionRide(driverId: string, rideId: string, toStatus: RideSt
         template: "RIDE_CANCELLED",
         ride,
         driver: ride.driver,
-        riders: cascaded.map((b) => b.rider),
+        bookings: cascaded,
       });
     } else {
       await writeAuditLog(tx, "Ride", rideId, toStatus, driverId);
@@ -427,7 +427,7 @@ async function transitionRide(driverId: string, rideId: string, toStatus: RideSt
         template: "RIDE_COMPLETED",
         ride,
         driver: ride.driver,
-        riders: confirmed.map((b) => b.rider),
+        bookings: confirmed,
       });
     }
 
@@ -492,7 +492,7 @@ export async function closeExpiredRides(now: Date = new Date()) {
           template: "RIDE_COMPLETED",
           ride,
           driver: ride.driver,
-          riders: confirmed.map((b) => b.rider),
+          bookings: confirmed,
         });
       } else {
         await tx.ride.update({ where: { id }, data: { status: RideStatus.CANCELLED } });

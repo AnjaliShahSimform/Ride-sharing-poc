@@ -392,3 +392,53 @@ describe("cancelling on a stopover ride", () => {
     expect(await prisma.booking.count({ where: { rideId, status: "CANCELLED" } })).toBe(2);
   });
 });
+
+describe("booking read APIs show seats, stretch and fixed price", () => {
+  const NEW_FIELDS = { seats: 2, fromLabel: "Baroda", toLabel: "Surat" };
+
+  it("GET /api/bookings/mine returns seats, unitPrice, price and the stretch labels, no costShare", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+    expect((await book(a, rideId, stretch(stopIds, 1, 2, { seats: 2 }))).status).toBe(201);
+
+    const res = await a.get("/api/bookings/mine");
+
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(1);
+    const item = res.body.items[0];
+    expect(item).toMatchObject(NEW_FIELDS);
+    expect(Number(item.unitPrice)).toBe(200);
+    expect(Number(item.price)).toBe(400);
+    expect(item).not.toHaveProperty("costShare");
+    expect(item.driverContact).not.toBeNull();
+  });
+
+  it("GET /api/rides/:id/bookings returns the same fields, keeps cancelled riderName/cancelledAt and hides the phone", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a, b] = await riders(2);
+    expect((await book(a, rideId, stretch(stopIds, 1, 2, { seats: 2 }))).status).toBe(201);
+    const second = await book(b, rideId, stretch(stopIds, 0, 1));
+    expect(second.status).toBe(201);
+    const cancel = await b.patch(`/api/bookings/${second.body.id}/cancel`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
+    expect(cancel.status).toBe(200);
+
+    const res = await driver.get(`/api/rides/${rideId}/bookings`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(2);
+    for (const item of res.body) expect(item).not.toHaveProperty("costShare");
+    const confirmed = res.body.find((x: { status: string }) => x.status === "CONFIRMED");
+    expect(confirmed).toMatchObject(NEW_FIELDS);
+    expect(Number(confirmed.unitPrice)).toBe(200);
+    expect(Number(confirmed.price)).toBe(400);
+    expect(confirmed.riderContact).not.toBeNull();
+    const cancelled = res.body.find((x: { status: string }) => x.status === "CANCELLED");
+    expect(cancelled).toMatchObject({ seats: 1, fromLabel: "Ahmedabad", toLabel: "Baroda" });
+    expect(Number(cancelled.price)).toBe(150);
+    expect(cancelled.riderContact).toBeNull();
+    expect(cancelled.riderName).toBe("Test User");
+    expect(cancelled.cancelledAt).not.toBeNull();
+  });
+});
