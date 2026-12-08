@@ -41,19 +41,19 @@ enum DocType {
 }
 
 model User {
-  id            String   @id @default(uuid())
-  name          String
-  email         String   @unique
-  phone         String
-  passwordHash  String
-  roles         Role[]
-  ridesAsDriver Ride[]
-  bookings      Booking[]
-  vehicles      Vehicle[]
-  refreshTokens RefreshToken[]
+  id                String             @id @default(uuid())
+  name              String
+  email             String             @unique
+  phone             String
+  passwordHash      String
+  roles             Role[]
+  ridesAsDriver     Ride[]
+  bookings          Booking[]
+  vehicles          Vehicle[]
+  refreshTokens     RefreshToken[]
   phoneVerifiedAt   DateTime?
   phoneVerification PhoneVerification?
-  createdAt     DateTime @default(now())
+  createdAt         DateTime           @default(now())
 }
 
 // One pending SMS code per user (src/modules/auth/phoneVerification.service.ts).
@@ -89,9 +89,9 @@ model RefreshToken {
 }
 
 model Ride {
-  id             String     @id @default(uuid())
+  id             String       @id @default(uuid())
   driverId       String
-  driver         User       @relation(fields: [driverId], references: [id])
+  driver         User         @relation(fields: [driverId], references: [id])
   originLat      Float
   originLng      Float
   destLat        Float
@@ -101,11 +101,13 @@ model Ride {
   departureTime  DateTime
   totalSeats     Int
   seatsAvailable Int
-  estimatedCost  Decimal    @db.Decimal(10, 2)
-  status         RideStatus @default(SCHEDULED)
-  createdAt      DateTime   @default(now())
+  estimatedCost  Decimal      @db.Decimal(10, 2)
+  status         RideStatus   @default(SCHEDULED)
+  createdAt      DateTime     @default(now())
   bookings       Booking[]
   vehicle        RideVehicle?
+  stops          RideStop[]
+  prices         RidePrice[]
 
   @@index([departureTime])
   @@index([originLat, originLng])
@@ -113,18 +115,51 @@ model Ride {
 }
 
 model Booking {
-  id          String        @id @default(uuid())
-  rideId      String
-  ride        Ride          @relation(fields: [rideId], references: [id])
-  riderId     String
-  rider       User          @relation(fields: [riderId], references: [id])
-  status      BookingStatus @default(CONFIRMED)
-  costShare   Decimal       @db.Decimal(10, 2)
-  createdAt   DateTime      @default(now())
-  cancelledAt DateTime?
+  id           String        @id @default(uuid())
+  rideId       String
+  ride         Ride          @relation(fields: [rideId], references: [id])
+  riderId      String
+  rider        User          @relation(fields: [riderId], references: [id])
+  status       BookingStatus @default(CONFIRMED)
+  seats        Int
+  fromPosition Int
+  toPosition   Int
+  fromLabel    String
+  toLabel      String
+  unitPrice    Decimal       @db.Decimal(10, 2)
+  price        Decimal       @db.Decimal(10, 2)
+  createdAt    DateTime      @default(now())
+  cancelledAt  DateTime?
 
   @@index([rideId])
   @@index([riderId])
+}
+
+// A point on a ride's route: position 0 is the origin, the highest position the
+// destination, anything between is a stopover. Ids are never reused: editing a
+// ride deletes and recreates its stops.
+model RideStop {
+  id       String @id @default(uuid())
+  rideId   String
+  ride     Ride   @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  position Int
+  label    String
+  lat      Float
+  lng      Float
+
+  @@unique([rideId, position])
+  @@index([lat, lng])
+}
+
+// Per-seat price of travelling from one stop to a later one; one row per pair.
+model RidePrice {
+  rideId       String
+  ride         Ride    @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  fromPosition Int
+  toPosition   Int
+  price        Decimal @db.Decimal(10, 2)
+
+  @@id([rideId, fromPosition, toPosition])
 }
 
 model AuditLog {
@@ -163,20 +198,20 @@ model OutboxEvent {
 // REJECTED (Postgres allows many NULLs under a unique index), so a rejected or
 // squatted registration doesn't lock the real owner out of the plate.
 model Vehicle {
-  id            String        @id @default(uuid())
+  id            String            @id @default(uuid())
   ownerId       String
-  owner         User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner         User              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   make          String
   model         String
   colour        String
   plateNumber   String
-  plateKey      String?       @unique
+  plateKey      String?           @unique
   seatCapacity  Int
-  status        VehicleStatus @default(PENDING)
+  status        VehicleStatus     @default(PENDING)
   rejectionNote String?
   reviewedById  String?
   reviewedAt    DateTime?
-  createdAt     DateTime      @default(now())
+  createdAt     DateTime          @default(now())
   documents     VehicleDocument[]
   rideLinks     RideVehicle[]
 
