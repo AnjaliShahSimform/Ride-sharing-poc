@@ -1,9 +1,10 @@
 import { type FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiFetch, ApiError } from "../lib/api";
-import { FareHint } from "../components/FareHint";
 import { LocationPicker, type LocationValue } from "../components/LocationPicker";
+import { StopsPriceEditor } from "../components/StopsPriceEditor";
 import { VehicleSelect } from "../components/VehicleSelect";
+import { buildRouteBody } from "../lib/stops";
 import type { Vehicle } from "../lib/vehicleTypes";
 
 const emptyLocation: LocationValue = { label: "", lat: "", lng: "" };
@@ -12,7 +13,9 @@ export function PostRidePage() {
   const [origin, setOrigin] = useState<LocationValue>(emptyLocation);
   const [dest, setDest] = useState<LocationValue>(emptyLocation);
   const [departureTime, setDepartureTime] = useState("");
-  const [estimatedCost, setEstimatedCost] = useState("");
+  const [stopovers, setStopovers] = useState<LocationValue[]>([]);
+  // Per-seat price of every pair of stops, keyed "from-to" by position.
+  const [prices, setPrices] = useState<Record<string, string>>({});
   const [vehicleId, setVehicleId] = useState("");
   // The seats are the chosen vehicle's capacity, so there is no seats field.
   const [vehicle, setVehicle] = useState<Vehicle | null>(null);
@@ -43,22 +46,17 @@ export function PostRidePage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!origin.lat || !origin.lng || !dest.lat || !dest.lng) {
-      setError("Select a location from the dropdown for both origin and destination.");
+    const route = buildRouteBody(origin, dest, stopovers, prices);
+    if (!route.ok) {
+      setError(route.error);
       return;
     }
     try {
       await apiFetch("/api/rides", {
         method: "POST",
         body: {
-          originLabel: origin.label,
-          originLat: Number(origin.lat),
-          originLng: Number(origin.lng),
-          destLabel: dest.label,
-          destLat: Number(dest.lat),
-          destLng: Number(dest.lng),
+          ...route.body,
           departureTime: new Date(departureTime).toISOString(),
-          estimatedCost,
           ...(vehicleId && { vehicleId }),
         },
       });
@@ -94,6 +92,14 @@ export function PostRidePage() {
           <LocationPicker label="Origin" labelValue={origin.label} latValue={origin.lat} lngValue={origin.lng} onChange={setOrigin} />
         </div>
         <LocationPicker label="Destination" labelValue={dest.label} latValue={dest.lat} lngValue={dest.lng} onChange={setDest} />
+        <StopsPriceEditor
+          origin={origin}
+          dest={dest}
+          stopovers={stopovers}
+          onStopoversChange={setStopovers}
+          prices={prices}
+          onPricesChange={setPrices}
+        />
         <label className={labelClass}>
           Vehicle
           <VehicleSelect
@@ -115,19 +121,12 @@ export function PostRidePage() {
             className={inputClass}
           />
         </label>
-        <div className="grid grid-cols-2 gap-4">
-          <div className={labelClass}>
-            Seats
-            <p className="mt-1 rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
-              {vehicle ? `${vehicle.seatCapacity} (set by your vehicle)` : "Choose a vehicle"}
-            </p>
-          </div>
-          <label className={labelClass}>
-            Estimated total cost (₹)
-            <input value={estimatedCost} onChange={(e) => setEstimatedCost(e.target.value)} required className={inputClass} />
-          </label>
+        <div className={labelClass}>
+          Seats
+          <p className="mt-1 rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700">
+            {vehicle ? `${vehicle.seatCapacity} (set by your vehicle)` : "Choose a vehicle"}
+          </p>
         </div>
-        <FareHint originLat={origin.lat} originLng={origin.lng} destLat={dest.lat} destLng={dest.lng} fare={estimatedCost} />
       </div>
       <button
         type="submit"

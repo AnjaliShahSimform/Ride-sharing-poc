@@ -4,6 +4,7 @@ import { apiFetch, ApiError } from "../lib/api";
 import { Pagination } from "../components/admin/Pagination";
 import { EditRideForm } from "../components/EditRideForm";
 import { useClampPage, useListParams, type Paged } from "../hooks/useListParams";
+import type { RidePriceDto, RideStopDto } from "../lib/stops";
 import { formatVehicle } from "../lib/vehicleTypes";
 
 interface MyRide {
@@ -19,6 +20,8 @@ interface MyRide {
   totalSeats: number;
   seatsAvailable: number;
   estimatedCost: string;
+  stops?: RideStopDto[];
+  prices?: RidePriceDto[];
   vehicle?: { vehicleId: string; make: string; model: string; colour: string; plate: string } | null;
 }
 

@@ -1,6 +1,8 @@
 import { type FormEvent, useState } from "react";
 import { apiFetch, ApiError } from "../lib/api";
-import { FareHint } from "./FareHint";
+import { buildRouteBody, pairKey, type RidePriceDto, type RideStopDto } from "../lib/stops";
+import { LocationPicker, type LocationValue } from "./LocationPicker";
+import { StopsPriceEditor } from "./StopsPriceEditor";
 import { VehicleSelect } from "./VehicleSelect";
 
 export interface EditableRide {
@@ -14,6 +16,9 @@ export interface EditableRide {
   departureTime: string;
   totalSeats: number;
   estimatedCost: string;
+  // Ordered by position; absent only on rides from before stopovers existed.
+  stops?: RideStopDto[];
+  prices?: RidePriceDto[];
   vehicle?: { vehicleId: string } | null;
 }
 
@@ -31,15 +36,37 @@ function toDatetimeLocalValue(isoString: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+const placeOf = (stop: RideStopDto): LocationValue => ({ label: stop.label, lat: String(stop.lat), lng: String(stop.lng) });
+
+// The form starts from the ride's stops and price grid. Without `stops` it
+// falls back to the ride's own endpoints and its single full-trip price.
+function seedRoute(ride: EditableRide) {
+  const stops = [...(ride.stops ?? [])].sort((a, b) => a.position - b.position);
+  if (stops.length < 2) {
+    return {
+      origin: { label: ride.originLabel, lat: String(ride.originLat), lng: String(ride.originLng) },
+      dest: { label: ride.destLabel, lat: String(ride.destLat), lng: String(ride.destLng) },
+      stopovers: [] as LocationValue[],
+      prices: { [pairKey(0, 1)]: ride.estimatedCost },
+    };
+  }
+  const prices: Record<string, string> = {};
+  for (const p of ride.prices ?? []) prices[pairKey(p.fromPosition, p.toPosition)] = p.price;
+  return {
+    origin: placeOf(stops[0]),
+    dest: placeOf(stops[stops.length - 1]),
+    stopovers: stops.slice(1, -1).map(placeOf),
+    prices,
+  };
+}
+
 export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
-  const [originLabel, setOriginLabel] = useState(ride.originLabel);
-  const [originLat, setOriginLat] = useState(String(ride.originLat));
-  const [originLng, setOriginLng] = useState(String(ride.originLng));
-  const [destLabel, setDestLabel] = useState(ride.destLabel);
-  const [destLat, setDestLat] = useState(String(ride.destLat));
-  const [destLng, setDestLng] = useState(String(ride.destLng));
+  const [seed] = useState(() => seedRoute(ride));
+  const [origin, setOrigin] = useState<LocationValue>(seed.origin);
+  const [dest, setDest] = useState<LocationValue>(seed.dest);
+  const [stopovers, setStopovers] = useState<LocationValue[]>(seed.stopovers);
+  const [prices, setPrices] = useState<Record<string, string>>(seed.prices);
   const [departureTime, setDepartureTime] = useState(toDatetimeLocalValue(ride.departureTime));
-  const [estimatedCost, setEstimatedCost] = useState(ride.estimatedCost);
   const [vehicleId, setVehicleId] = useState(ride.vehicle?.vehicleId ?? "");
   // The seats are the vehicle's capacity: the ride's current count until another
   // vehicle is chosen, then that vehicle's.
@@ -50,19 +77,18 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    const route = buildRouteBody(origin, dest, stopovers, prices);
+    if (!route.ok) {
+      setError(route.error);
+      return;
+    }
     setSaving(true);
     try {
       await apiFetch(`/api/rides/${ride.id}`, {
         method: "PATCH",
         body: {
-          originLabel,
-          originLat: Number(originLat),
-          originLng: Number(originLng),
-          destLabel,
-          destLat: Number(destLat),
-          destLng: Number(destLng),
+          ...route.body,
           departureTime: new Date(departureTime).toISOString(),
-          estimatedCost,
           // With a vehicle the server sets the seats; without one (only while the
           // vehicle requirement is off) it needs the existing count.
           ...(vehicleId ? { vehicleId } : { totalSeats: ride.totalSeats }),
@@ -86,34 +112,16 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
           {error}
         </p>
       )}
-      <label className={labelClass}>
-        Origin label
-        <input value={originLabel} onChange={(e) => setOriginLabel(e.target.value)} required className={inputClass} />
-      </label>
-      <div className="grid grid-cols-2 gap-3">
-        <label className={labelClass}>
-          Origin latitude
-          <input value={originLat} onChange={(e) => setOriginLat(e.target.value)} required className={inputClass} />
-        </label>
-        <label className={labelClass}>
-          Origin longitude
-          <input value={originLng} onChange={(e) => setOriginLng(e.target.value)} required className={inputClass} />
-        </label>
-      </div>
-      <label className={labelClass}>
-        Destination label
-        <input value={destLabel} onChange={(e) => setDestLabel(e.target.value)} required className={inputClass} />
-      </label>
-      <div className="grid grid-cols-2 gap-3">
-        <label className={labelClass}>
-          Destination latitude
-          <input value={destLat} onChange={(e) => setDestLat(e.target.value)} required className={inputClass} />
-        </label>
-        <label className={labelClass}>
-          Destination longitude
-          <input value={destLng} onChange={(e) => setDestLng(e.target.value)} required className={inputClass} />
-        </label>
-      </div>
+      <LocationPicker label="Origin" labelValue={origin.label} latValue={origin.lat} lngValue={origin.lng} onChange={setOrigin} />
+      <LocationPicker label="Destination" labelValue={dest.label} latValue={dest.lat} lngValue={dest.lng} onChange={setDest} />
+      <StopsPriceEditor
+        origin={origin}
+        dest={dest}
+        stopovers={stopovers}
+        onStopoversChange={setStopovers}
+        prices={prices}
+        onPricesChange={setPrices}
+      />
       <label className={labelClass}>
         Vehicle
         <VehicleSelect
@@ -135,17 +143,10 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
           className={inputClass}
         />
       </label>
-      <div className="grid grid-cols-2 gap-3">
-        <div className={labelClass}>
-          Seats
-          <p className="mt-1 rounded-md bg-gray-50 px-3 py-1.5 text-sm text-gray-700">{seats} (set by the vehicle)</p>
-        </div>
-        <label className={labelClass}>
-          Estimated total cost (₹)
-          <input value={estimatedCost} onChange={(e) => setEstimatedCost(e.target.value)} required className={inputClass} />
-        </label>
+      <div className={labelClass}>
+        Seats
+        <p className="mt-1 rounded-md bg-gray-50 px-3 py-1.5 text-sm text-gray-700">{seats} (set by the vehicle)</p>
       </div>
-      <FareHint originLat={originLat} originLng={originLng} destLat={destLat} destLng={destLng} fare={estimatedCost} />
       <div className="flex gap-2">
         <button
           type="submit"

@@ -1,5 +1,6 @@
-// The fare rule the API enforces (src/lib/fare.ts), repeated here only to show
-// the suggested range while the driver fills in the form — this package shares
+// The price rule the API enforces (src/lib/fare.ts), applied per seat to each
+// pair of stops, repeated here only to show the allowed range while the driver
+// fills in the form — this package shares
 // no imports with the backend, so change both together. The server is the
 // authority: it re-checks on submit and its message names the allowed range.
 const MIN_RATE_PER_KM = 1; // ₹ per km
