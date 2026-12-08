@@ -106,18 +106,20 @@ export async function getRideBookings(rideId: string): Promise<AdminRideBooking[
     ? null
     : await prisma.ride.findUnique({ where: { id: rideId }, select: { id: true } });
   if (!ride) throw new NotFoundError("Ride not found");
-  return prisma.booking.findMany({
+  const bookings = await prisma.booking.findMany({
     where: { rideId },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
       status: true,
-      costShare: true,
+      price: true,
       createdAt: true,
       cancelledAt: true,
       rider: { select: { id: true, name: true, email: true, phone: true } },
     },
   });
+  // The response key stays `costShare` until the booking response shape changes.
+  return bookings.map(({ price, ...b }) => ({ ...b, costShare: price }));
 }
 
 export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>> {

@@ -26,7 +26,7 @@ export async function recalculateShares(tx: Prisma.TransactionClient, rideId: st
   const share = splitCost(totalCost, confirmed.length);
   await tx.booking.updateMany({
     where: { rideId, status: BookingStatus.CONFIRMED },
-    data: { costShare: share },
+    data: { price: share },
   });
   await writeAuditLog(tx, "Ride", rideId, "COST_RECALCULATED", "system", {
     shares: confirmed.map((b) => ({ bookingId: b.id, costShare: share.toString() })),
@@ -72,12 +72,23 @@ async function bookSeatTransaction(rideId: string, riderId: string) {
     }
 
     const booking = await tx.booking.create({
-      data: { rideId, riderId, status: BookingStatus.CONFIRMED, costShare: ride.estimatedCost },
+      data: {
+        rideId,
+        riderId,
+        status: BookingStatus.CONFIRMED,
+        seats: 1,
+        fromPosition: 0,
+        toPosition: 1,
+        fromLabel: ride.originLabel,
+        toLabel: ride.destLabel,
+        unitPrice: ride.estimatedCost,
+        price: ride.estimatedCost,
+      },
     });
 
     // Recompute every confirmed booking's share, including this new one —
     // the row `tx.booking.create` returned above still holds the
-    // placeholder costShare, so patch it with the real, recalculated value
+    // placeholder price, so patch it with the real, recalculated value
     // before returning.
     const share = await recalculateShares(tx, rideId, ride.estimatedCost);
 
@@ -88,11 +99,11 @@ async function bookSeatTransaction(rideId: string, riderId: string) {
       ride,
       driver: ride.driver,
       rider,
-      costShare: share ?? booking.costShare,
+      costShare: share ?? booking.price,
       seatsAvailable: ride.seatsAvailable - 1,
     });
 
-    return share ? { ...booking, costShare: share } : booking;
+    return { ...booking, costShare: share ?? booking.price };
   });
 }
 
@@ -192,7 +203,7 @@ export async function getMyBookings(riderId: string, query: PageQuery) {
     id: b.id,
     rideId: b.rideId,
     status: b.status,
-    costShare: b.costShare,
+    costShare: b.price,
     createdAt: b.createdAt,
     ride: {
       originLabel: b.ride.originLabel,
@@ -235,7 +246,7 @@ export async function getRideBookings(driverId: string, rideId: string) {
   return bookings.map((b) => ({
     id: b.id,
     status: b.status,
-    costShare: b.costShare,
+    costShare: b.price,
     createdAt: b.createdAt,
     cancelledAt: b.cancelledAt,
     // Phone stays CONFIRMED-only. The name alone is also given for a cancelled
