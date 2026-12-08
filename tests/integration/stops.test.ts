@@ -1,6 +1,7 @@
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "../../src/app";
+import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
 import { resetDb } from "./testDb";
 
@@ -169,5 +170,112 @@ describe("POST /api/rides — stopover and price validation", () => {
     const res = await postRide(driver, { ...stopoverRide, prices });
     expect(res.status).toBe(400);
     expect(res.body.details.prices).toEqual(expect.arrayContaining([expect.stringMatching(pattern)]));
+  });
+});
+
+function editRide(agent: Agent, id: string, body: unknown) {
+  return agent.patch(`/api/rides/${id}`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE).send(body);
+}
+
+describe("persisting a ride's stops and prices", () => {
+  it("returns stops (positions 0..n, with ids) and prices, and mirrors them on the ride columns", async () => {
+    const driver = await signupDriver();
+    const res = await postRide(driver, stopoverRide);
+    expect(res.status).toBe(201);
+
+    expect(res.body.stops.map((s: { position: number }) => s.position)).toEqual([0, 1, 2, 3]);
+    expect(res.body.stops.map((s: { label: string }) => s.label)).toEqual(["Ahmedabad", "Vadodara", "Surat", "Mumbai"]);
+    for (const s of res.body.stops) {
+      expect(typeof s.id).toBe("string");
+    }
+    expect(res.body.prices).toHaveLength(6);
+
+    const ride = await prisma.ride.findUniqueOrThrow({
+      where: { id: res.body.id },
+      include: { stops: { orderBy: { position: "asc" } }, prices: true },
+    });
+    const first = ride.stops[0];
+    const last = ride.stops[ride.stops.length - 1];
+    expect([ride.originLabel, ride.originLat, ride.originLng]).toEqual([first.label, first.lat, first.lng]);
+    expect([ride.destLabel, ride.destLat, ride.destLng]).toEqual([last.label, last.lat, last.lng]);
+    const whole = ride.prices.find((p) => p.fromPosition === 0 && p.toPosition === 3);
+    expect(Number(ride.estimatedCost)).toBe(Number(whole?.price));
+    expect(Number(whole?.price)).toBe(600);
+  });
+
+  it("gives a no-stopover ride 2 stops and one price", async () => {
+    const driver = await signupDriver();
+    const res = await postRide(driver, { ...baseRide, estimatedCost: "1000.00" });
+    expect(res.status).toBe(201);
+    expect(res.body.stops.map((s: { position: number; label: string }) => [s.position, s.label])).toEqual([
+      [0, "Ahmedabad"],
+      [1, "Mumbai"],
+    ]);
+    expect(res.body.prices).toHaveLength(1);
+    expect(res.body.prices[0]).toMatchObject({ fromPosition: 0, toPosition: 1 });
+    expect(Number(res.body.prices[0].price)).toBe(1000);
+  });
+
+  it("includes stops and prices on GET /api/rides/mine items", async () => {
+    const driver = await signupDriver();
+    await postRide(driver, stopoverRide);
+    const res = await driver.get("/api/rides/mine");
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0].stops).toHaveLength(4);
+    expect(res.body.items[0].prices).toHaveLength(6);
+  });
+});
+
+describe("PATCH /api/rides/:id — stops and prices", () => {
+  it("replaces the grid wholesale with new stop ids and updates the ride columns", async () => {
+    const driver = await signupDriver();
+    const created = await postRide(driver, stopoverRide);
+    const oldIds: string[] = created.body.stops.map((s: { id: string }) => s.id);
+
+    // Drop Surat: 3 stops, 3 prices.
+    const edited = await editRide(driver, created.body.id, {
+      ...baseRide,
+      stopovers: [VADODARA],
+      prices: [
+        { fromPosition: 0, toPosition: 1, price: "150.00" },
+        { fromPosition: 0, toPosition: 2, price: "550.00" },
+        { fromPosition: 1, toPosition: 2, price: "450.00" },
+      ],
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body.stops).toHaveLength(3);
+    expect(edited.body.prices).toHaveLength(3);
+    expect(Number(edited.body.estimatedCost)).toBe(550);
+    for (const s of edited.body.stops) {
+      expect(oldIds).not.toContain(s.id);
+    }
+    expect(await prisma.rideStop.count({ where: { rideId: created.body.id } })).toBe(3);
+    expect(await prisma.ridePrice.count({ where: { rideId: created.body.id } })).toBe(3);
+  });
+
+  it("is still blocked with a confirmed booking, leaving the stops untouched", async () => {
+    const driver = await signupDriver();
+    const created = await postRide(driver, stopoverRide);
+    const rider = await prisma.user.create({
+      data: { name: "Rider", email: "rider@example.com", phone: "8888888888", passwordHash: "x", roles: ["RIDER"] },
+    });
+    await prisma.booking.create({
+      data: {
+        rideId: created.body.id,
+        riderId: rider.id,
+        seats: 1,
+        fromPosition: 0,
+        toPosition: 3,
+        fromLabel: "Ahmedabad",
+        toLabel: "Mumbai",
+        unitPrice: "600.00",
+        price: "600.00",
+      },
+    });
+    const res = await editRide(driver, created.body.id, { ...baseRide, estimatedCost: "1000.00" });
+    expect(res.status).toBe(409);
+    const stops = await prisma.rideStop.findMany({ where: { rideId: created.body.id }, orderBy: { position: "asc" } });
+    expect(stops.map((s) => s.id)).toEqual(created.body.stops.map((s: { id: string }) => s.id));
   });
 });

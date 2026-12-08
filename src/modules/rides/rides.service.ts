@@ -9,6 +9,7 @@ import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCache, invalidateSearchCacheAfter, withSearchCache } from "../../lib/searchCache";
 import { notifyRideTransition } from "../notifications/notify";
 import { assertVehicleCanServeRide } from "../vehicles/vehicles.service";
+import { replaceRoute, routeInclude } from "./rideRoute";
 import type { CreateRideInput, SearchRidesQuery } from "./rides.schemas";
 
 // Rough km-per-degree-latitude; degrees-of-longitude shrink toward the poles,
@@ -48,15 +49,19 @@ async function createRideTransaction(driverId: string, input: CreateRideInput) {
       ? await assertVehicleCanServeRide(tx, driverId, input.vehicleId, input.totalSeats)
       : null;
     const totalSeats = seatsFor(vehicle, input);
+    // The Ride's origin/destination columns and estimatedCost are denormalised
+    // copies of stop 0, stop n and the (0, n) price, kept for search.
+    const first = input.stops[0];
+    const last = input.stops[input.stops.length - 1];
     const ride = await tx.ride.create({
       data: {
         driverId,
-        originLat: input.originLat,
-        originLng: input.originLng,
-        destLat: input.destLat,
-        destLng: input.destLng,
-        originLabel: input.originLabel,
-        destLabel: input.destLabel,
+        originLat: first.lat,
+        originLng: first.lng,
+        destLat: last.lat,
+        destLng: last.lng,
+        originLabel: first.label,
+        destLabel: last.label,
         departureTime: input.departureTime,
         totalSeats,
         // Booking's atomic decrement (design spec §5) mutates this counter;
@@ -65,11 +70,12 @@ async function createRideTransaction(driverId: string, input: CreateRideInput) {
         estimatedCost: input.estimatedCost,
       },
     });
+    await replaceRoute(tx, ride.id, input.stops, input.prices);
     if (vehicle) {
       await tx.rideVehicle.create({ data: { rideId: ride.id, ...vehicleSnapshot(vehicle) } });
     }
     await writeAuditLog(tx, "Ride", ride.id, "CREATED", driverId, vehicle ? { vehicleId: vehicle.id } : undefined);
-    return ride;
+    return tx.ride.findUniqueOrThrow({ where: { id: ride.id }, include: routeInclude });
   });
 }
 
@@ -177,7 +183,7 @@ export async function getMyRides(driverId: string, query: PageQuery) {
   const [items, total] = await Promise.all([
     prisma.ride.findMany({
       where: { driverId },
-      include: { vehicle: true },
+      include: { vehicle: true, ...routeInclude },
       // id breaks ties so rows created in the same instant never straddle pages.
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       ...pageArgs(query),
@@ -209,15 +215,17 @@ async function editRideTransaction(driverId: string, rideId: string, input: Crea
       throw new ConflictError(`Ride is already ${ride.status.toLowerCase()}`);
     }
 
+    const first = input.stops[0];
+    const last = input.stops[input.stops.length - 1];
     const result = await tx.ride.updateMany({
       where: { id: rideId, status: RideStatus.SCHEDULED },
       data: {
-        originLat: input.originLat,
-        originLng: input.originLng,
-        destLat: input.destLat,
-        destLng: input.destLng,
-        originLabel: input.originLabel,
-        destLabel: input.destLabel,
+        originLat: first.lat,
+        originLng: first.lng,
+        destLat: last.lat,
+        destLng: last.lng,
+        originLabel: first.label,
+        destLabel: last.label,
         departureTime: input.departureTime,
         estimatedCost: input.estimatedCost,
       },
@@ -241,6 +249,7 @@ async function editRideTransaction(driverId: string, rideId: string, input: Crea
       : null;
     const totalSeats = seatsFor(vehicle, input);
     await tx.ride.update({ where: { id: rideId }, data: { totalSeats, seatsAvailable: totalSeats } });
+    await replaceRoute(tx, rideId, input.stops, input.prices);
     if (vehicle) {
       const snapshot = vehicleSnapshot(vehicle);
       await tx.rideVehicle.upsert({
@@ -250,7 +259,7 @@ async function editRideTransaction(driverId: string, rideId: string, input: Crea
       });
     }
 
-    const updated = await tx.ride.findUniqueOrThrow({ where: { id: rideId } });
+    const updated = await tx.ride.findUniqueOrThrow({ where: { id: rideId }, include: routeInclude });
     await writeAuditLog(tx, "Ride", rideId, "UPDATED", driverId, input.vehicleId ? { vehicleId: input.vehicleId } : undefined);
     return updated;
   });

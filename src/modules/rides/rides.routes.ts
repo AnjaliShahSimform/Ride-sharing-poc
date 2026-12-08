@@ -40,6 +40,28 @@ ridesRouter.use(requireAuth, writeLimiter);
  *         estimatedCost: { type: string, description: "Decimal as a string, e.g. \"1200.00\" — never a float" }
  *         status: { type: string, enum: [SCHEDULED, CANCELLED, COMPLETED] }
  *         vehicle: { type: object, nullable: true, description: "Snapshot (make, model, colour, plate). Only present on /api/rides/mine and admin lists — never on search." }
+ *         stops:
+ *           type: array
+ *           description: "The route in driving order (position 0 is the origin, the highest position the destination). Present on create/edit responses and /api/rides/mine. originLabel/destLabel/originLat... above are copies of the first and last stop."
+ *           items: { $ref: '#/components/schemas/RideStop' }
+ *         prices:
+ *           type: array
+ *           description: "The per-seat price of every ordered pair of stops (i < j). estimatedCost above is the (0, last) price."
+ *           items: { $ref: '#/components/schemas/RidePrice' }
+ *     RideStop:
+ *       type: object
+ *       properties:
+ *         id: { type: string, format: uuid, description: "Never reused: editing a ride gives every stop a new id" }
+ *         position: { type: integer, minimum: 0 }
+ *         label: { type: string }
+ *         lat: { type: number }
+ *         lng: { type: number }
+ *     RidePrice:
+ *       type: object
+ *       properties:
+ *         fromPosition: { type: integer, minimum: 0 }
+ *         toPosition: { type: integer, minimum: 1 }
+ *         price: { type: string, description: "Decimal as a string, e.g. \"350.00\"" }
  */
 
 /**
@@ -55,7 +77,7 @@ ridesRouter.use(requireAuth, writeLimiter);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [originLat, originLng, destLat, destLng, originLabel, destLabel, departureTime, estimatedCost, vehicleId]
+ *             required: [originLat, originLng, destLat, destLng, originLabel, destLabel, departureTime, vehicleId]
  *             properties:
  *               originLat: { type: number, minimum: -90, maximum: 90 }
  *               originLng: { type: number, minimum: -180, maximum: 180 }
@@ -65,11 +87,32 @@ ridesRouter.use(requireAuth, writeLimiter);
  *               destLabel: { type: string }
  *               departureTime: { type: string, format: date-time, description: "Must be in the future" }
  *               totalSeats: { type: integer, minimum: 1, description: "Optional — fixed by the vehicle's seat capacity. If sent it must equal that capacity (400 otherwise)" }
- *               estimatedCost: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$', description: "Decimal string, e.g. \"1200.00\". The TOTAL trip cost, split among confirmed riders. Must be plausible for the route: ₹1–₹10 per km of straight-line distance (never below ₹10 or above ₹50,000; a short hop may cost up to ₹200). Outside that is a 400 that names the allowed range." }
+ *               estimatedCost: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$', description: "Decimal string, e.g. \"1200.00\". The per-seat price of the whole trip (origin to destination). Required without stopovers, where it must be plausible for the route: ₹1–₹10 per km of straight-line distance (never below ₹10 or above ₹50,000; a short hop may cost up to ₹200) — outside that is a 400 that names the allowed range. With stopovers it is optional: the server uses the (0, last) price from `prices`, and a value that disagrees with it is a 400." }
+ *               stopovers:
+ *                 type: array
+ *                 maxItems: 3
+ *                 description: "Intermediate stops only, in driving order (origin and destination are the fields above). Each must be within India; consecutive stops may not be the same place."
+ *                 items:
+ *                   type: object
+ *                   required: [label, lat, lng]
+ *                   properties:
+ *                     label: { type: string }
+ *                     lat: { type: number, minimum: -90, maximum: 90 }
+ *                     lng: { type: number, minimum: -180, maximum: 180 }
+ *               prices:
+ *                 type: array
+ *                 description: "Required when there are stopovers: exactly one per-seat price for every ordered pair of stops (positions 0..n, from < to). Each price must sit in its own pair's fare band, and a longer trip never costs less than a trip it contains. A violation is a 400 naming the pair."
+ *                 items:
+ *                   type: object
+ *                   required: [fromPosition, toPosition, price]
+ *                   properties:
+ *                     fromPosition: { type: integer, minimum: 0 }
+ *                     toPosition: { type: integer, minimum: 1 }
+ *                     price: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$' }
  *               vehicleId: { type: string, format: uuid, description: "An APPROVED vehicle you own; its seat capacity becomes the ride's totalSeats" }
  *     responses:
  *       201: { description: Ride created, content: { application/json: { schema: { $ref: '#/components/schemas/Ride' } } } }
- *       400: { description: "Bad input (past departureTime, a fare outside the allowed range for the route — the message names the range, a totalSeats that differs from the vehicle's capacity)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       400: { description: "Bad input (past departureTime, a fare or per-pair price outside the allowed range — the message names the pair and the range, an incomplete or inconsistent price grid, more than 3 stopovers, a totalSeats that differs from the vehicle's capacity)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       403: { description: "Caller isn't a DRIVER, or the vehicle belongs to someone else", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       404: { description: Vehicle not found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       409: { description: Vehicle not approved, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -117,7 +160,7 @@ ridesRouter.get("/search", searchLimiter, validateQuery(searchRidesQuerySchema),
  * /api/rides/mine:
  *   get:
  *     summary: Get the authenticated driver's own posted rides (driver only)
- *     description: Unlike search, returns every status (SCHEDULED, CANCELLED, COMPLETED) — not just bookable rides. Paginated, newest first.
+ *     description: Unlike search, returns every status (SCHEDULED, CANCELLED, COMPLETED) — not just bookable rides. Each ride carries its stops and prices. Paginated, newest first.
  *     tags: [Rides]
  *     security: [{ cookieAuth: [] }]
  *     parameters:
@@ -144,7 +187,7 @@ ridesRouter.get("/mine", requireRole("DRIVER"), validateQuery(pageQuerySchema), 
  * /api/rides/{id}:
  *   patch:
  *     summary: Edit a ride's details (driver, own ride only)
- *     description: Blocked once the ride has any CONFIRMED booking (409) — a rider who already has a seat shouldn't have the route/time change under them. Cancel and repost instead. Same request body as POST /api/rides; totalSeats and seatsAvailable are reset to the vehicle's seat capacity (so switching vehicle switches the seat count).
+ *     description: Blocked once the ride has any CONFIRMED booking (409) — a rider who already has a seat shouldn't have the route/time change under them. Cancel and repost instead. Same request body as POST /api/rides; the stops and the whole price grid are replaced (every stop gets a new id), and totalSeats and seatsAvailable are reset to the vehicle's seat capacity (so switching vehicle switches the seat count).
  *     tags: [Rides]
  *     security: [{ cookieAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
@@ -154,7 +197,7 @@ ridesRouter.get("/mine", requireRole("DRIVER"), validateQuery(pageQuerySchema), 
  *         application/json:
  *           schema:
  *             type: object
- *             required: [originLat, originLng, destLat, destLng, originLabel, destLabel, departureTime, estimatedCost, vehicleId]
+ *             required: [originLat, originLng, destLat, destLng, originLabel, destLabel, departureTime, vehicleId]
  *             properties:
  *               originLat: { type: number, minimum: -90, maximum: 90 }
  *               originLng: { type: number, minimum: -180, maximum: 180 }
@@ -164,11 +207,32 @@ ridesRouter.get("/mine", requireRole("DRIVER"), validateQuery(pageQuerySchema), 
  *               destLabel: { type: string }
  *               departureTime: { type: string, format: date-time, description: "Must be in the future" }
  *               totalSeats: { type: integer, minimum: 1, description: "Optional — fixed by the vehicle's seat capacity. If sent it must equal that capacity (400 otherwise)" }
- *               estimatedCost: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$', description: "Same fare rule as POST /api/rides" }
+ *               estimatedCost: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$', description: "Decimal string, e.g. \"1200.00\". The per-seat price of the whole trip (origin to destination). Required without stopovers, where it must be plausible for the route: ₹1–₹10 per km of straight-line distance (never below ₹10 or above ₹50,000; a short hop may cost up to ₹200) — outside that is a 400 that names the allowed range. With stopovers it is optional: the server uses the (0, last) price from `prices`, and a value that disagrees with it is a 400." }
+ *               stopovers:
+ *                 type: array
+ *                 maxItems: 3
+ *                 description: "Intermediate stops only, in driving order (origin and destination are the fields above). Each must be within India; consecutive stops may not be the same place."
+ *                 items:
+ *                   type: object
+ *                   required: [label, lat, lng]
+ *                   properties:
+ *                     label: { type: string }
+ *                     lat: { type: number, minimum: -90, maximum: 90 }
+ *                     lng: { type: number, minimum: -180, maximum: 180 }
+ *               prices:
+ *                 type: array
+ *                 description: "Required when there are stopovers: exactly one per-seat price for every ordered pair of stops (positions 0..n, from < to). Each price must sit in its own pair's fare band, and a longer trip never costs less than a trip it contains. A violation is a 400 naming the pair."
+ *                 items:
+ *                   type: object
+ *                   required: [fromPosition, toPosition, price]
+ *                   properties:
+ *                     fromPosition: { type: integer, minimum: 0 }
+ *                     toPosition: { type: integer, minimum: 1 }
+ *                     price: { type: string, pattern: '^\\d+(\\.\\d{1,2})?$' }
  *               vehicleId: { type: string, format: uuid, description: "An APPROVED vehicle you own; its seat capacity becomes the ride's totalSeats" }
  *     responses:
  *       200: { description: Ride updated, content: { application/json: { schema: { $ref: '#/components/schemas/Ride' } } } }
- *       400: { description: "Bad input (past departureTime, a fare outside the allowed range for the route — the message names the range, a totalSeats that differs from the vehicle's capacity)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       400: { description: "Bad input (past departureTime, a fare or per-pair price outside the allowed range — the message names the pair and the range, an incomplete or inconsistent price grid, more than 3 stopovers, a totalSeats that differs from the vehicle's capacity)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       403: { description: Not this ride's driver, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       404: { description: Ride not found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       409: { description: "Ride is no longer SCHEDULED, or has a confirmed booking", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
