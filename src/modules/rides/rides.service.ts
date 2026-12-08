@@ -7,6 +7,7 @@ import { type PageQuery, pageArgs } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCache, invalidateSearchCacheAfter, withSearchCache } from "../../lib/searchCache";
+import { freeSeatsOnStretch, legOccupancy } from "../bookings/occupancy";
 import { notifyRideTransition } from "../notifications/notify";
 import { assertVehicleCanServeRide } from "../vehicles/vehicles.service";
 import { replaceRoute, routeInclude } from "./rideRoute";
@@ -106,7 +107,21 @@ const MIN_RESULTS_TO_STOP = 5;
 const CANDIDATE_LIMIT = 300;
 const MAX_SEARCH_RESULTS = 100;
 
-export type RideSearchResult = Ride & { pickupDistanceKm: number; dropDistanceKm: number };
+export type RideStopDto = { id: string; position: number; label: string; lat: number; lng: number };
+
+// A ride matched to one stretch of it: the (pickup stop, later drop stop) pair
+// nearest the rider, that pair's per-seat price and the seats free on every leg
+// of it. Carries the ride's stops but never its price grid, bookings, driver or
+// vehicle (RideVehicle), which must not reach search results or the Redis cache.
+export type RideSearchResult = Ride & {
+  pickupDistanceKm: number;
+  dropDistanceKm: number;
+  stops: RideStopDto[];
+  fromStop: RideStopDto;
+  toStop: RideStopDto;
+  unitPrice: string;
+  seatsFree: number;
+};
 
 // Lat/lng bounding box of `radiusKm` around a point.
 function boxAround(lat: number, lng: number, radiusKm: number) {
@@ -118,6 +133,56 @@ function boxAround(lat: number, lng: number, radiusKm: number) {
   };
 }
 
+function toStopDto(stop: RideStopDto): RideStopDto {
+  return { id: stop.id, position: stop.position, label: stop.label, lat: stop.lat, lng: stop.lng };
+}
+
+type SearchCandidate = Ride & {
+  stops: RideStopDto[];
+  prices: Array<{ fromPosition: number; toPosition: number; price: { toString(): string } }>;
+  bookings: Array<{ fromPosition: number; toPosition: number; seats: number }>;
+};
+
+// Picks the ride's best stretch for this rider: pickup stop i and drop stop
+// j > i, both inside the circle, priced, with `seats` free on every leg i..j-1;
+// smallest pickup + drop distance wins. Null if no pair qualifies. Distances
+// stay unrounded for ranking.
+function matchStretch(
+  ride: SearchCandidate,
+  query: SearchRidesQuery,
+  radiusKm: number,
+): Omit<RideSearchResult, keyof Ride | "stops"> | null {
+  const stops = ride.stops;
+  if (stops.length < 2) return null;
+  const occupancy = legOccupancy(ride.bookings, stops.length - 1);
+  const pickup = stops.map((s) => distanceKm(query.originLat, query.originLng, s.lat, s.lng));
+  const drop = stops.map((s) => distanceKm(query.destLat, query.destLng, s.lat, s.lng));
+
+  let best: Omit<RideSearchResult, keyof Ride | "stops"> | null = null;
+  for (let i = 0; i < stops.length - 1; i++) {
+    if (pickup[i] > radiusKm) continue;
+    for (let j = i + 1; j < stops.length; j++) {
+      if (drop[j] > radiusKm) continue;
+      if (best && pickup[i] + drop[j] >= best.pickupDistanceKm + best.dropDistanceKm) continue;
+      const price = ride.prices.find(
+        (p) => p.fromPosition === stops[i].position && p.toPosition === stops[j].position,
+      );
+      if (!price) continue;
+      const seatsFree = freeSeatsOnStretch(ride.totalSeats, occupancy, stops[i].position, stops[j].position);
+      if (seatsFree < query.seats) continue;
+      best = {
+        pickupDistanceKm: pickup[i],
+        dropDistanceKm: drop[j],
+        fromStop: toStopDto(stops[i]),
+        toStop: toStopDto(stops[j]),
+        unitPrice: price.price.toString(),
+        seatsFree,
+      };
+    }
+  }
+  return best;
+}
+
 async function findMatchingRides(query: SearchRidesQuery): Promise<RideSearchResult[]> {
   const { originLat, originLng, destLat, destLng, earliestDeparture, latestDeparture, seats } = query;
 
@@ -126,39 +191,58 @@ async function findMatchingRides(query: SearchRidesQuery): Promise<RideSearchRes
   // whatever window the caller asked for.
   const now = new Date();
   const from = earliestDeparture && earliestDeparture > now ? earliestDeparture : now;
+  const rideFilter = {
+    status: RideStatus.SCHEDULED,
+    // Coarse pre-filter only; the exact per-stretch check is matchStretch's.
+    // Ride.seatsAvailable is a display value and is never consulted here.
+    totalSeats: { gte: seats },
+    departureTime: { gte: from, ...(latestDeparture && { lte: latestDeparture }) },
+  };
 
   let results: Array<RideSearchResult> = [];
   for (const [i, radiusKm] of SEARCH_RADIUS_STEPS_KM.entries()) {
     const origin = boxAround(originLat, originLng, radiusKm);
     const dest = boxAround(destLat, destLng, radiusKm);
 
-    // Bounding box on origin AND destination, ANDed with an indexed time-window
-    // overlap — an index range scan, not an in-memory filter (design spec §4).
-    // No `include`/`select` on purpose: vehicle data lives in RideVehicle and must
-    // never reach search results (or the Redis cache that stores them).
-    const candidates = await prisma.ride.findMany({
+    // Stops inside the pickup box (RideStop's (lat, lng) index) whose ride is
+    // bookable in the window and also has some stop inside the drop box — an
+    // indexed query, not an in-memory filter (design spec §4). Driving order
+    // (drop after pickup) is checked in matchStretch.
+    const candidateStops = await prisma.rideStop.findMany({
       where: {
-        status: "SCHEDULED",
-        seatsAvailable: { gte: seats },
-        departureTime: { gte: from, ...(latestDeparture && { lte: latestDeparture }) },
-        originLat: origin.lat,
-        originLng: origin.lng,
-        destLat: dest.lat,
-        destLng: dest.lng,
+        lat: origin.lat,
+        lng: origin.lng,
+        ride: { ...rideFilter, stops: { some: { lat: dest.lat, lng: dest.lng } } },
       },
-      orderBy: { departureTime: "asc" },
+      select: { rideId: true },
+      orderBy: { ride: { departureTime: "asc" } },
       take: CANDIDATE_LIMIT,
     });
+    const rideIds = [...new Set(candidateStops.map((s) => s.rideId))];
 
-    // The box is a square, so trim its corners to the true circle. Distances are
-    // computed here, never selected, and kept unrounded for ranking.
-    results = candidates
-      .map((ride) => ({
-        ...ride,
-        pickupDistanceKm: distanceKm(originLat, originLng, ride.originLat, ride.originLng),
-        dropDistanceKm: distanceKm(destLat, destLng, ride.destLat, ride.destLng),
-      }))
-      .filter((ride) => ride.pickupDistanceKm <= radiusKm && ride.dropDistanceKm <= radiusKm);
+    // One bulk load for every candidate: its route plus only the CONFIRMED
+    // bookings' stretches. No driver, vehicle or contact relation is included.
+    const rides =
+      rideIds.length === 0
+        ? []
+        : await prisma.ride.findMany({
+            where: { id: { in: rideIds }, ...rideFilter },
+            include: {
+              ...routeInclude,
+              bookings: {
+                where: { status: BookingStatus.CONFIRMED },
+                select: { fromPosition: true, toPosition: true, seats: true },
+              },
+            },
+          });
+
+    results = [];
+    for (const ride of rides) {
+      const match = matchStretch(ride, query, radiusKm);
+      if (!match) continue;
+      const { stops, prices: _prices, bookings: _bookings, ...rest } = ride;
+      results.push({ ...rest, ...match, stops: stops.map(toStopDto) });
+    }
 
     if (results.length >= MIN_RESULTS_TO_STOP || i === SEARCH_RADIUS_STEPS_KM.length - 1) {
       break;

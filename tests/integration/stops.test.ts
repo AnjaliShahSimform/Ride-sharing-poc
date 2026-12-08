@@ -279,3 +279,154 @@ describe("PATCH /api/rides/:id — stops and prices", () => {
     expect(stops.map((s) => s.id)).toEqual(created.body.stops.map((s: { id: string }) => s.id));
   });
 });
+
+describe("GET /api/rides/search — matching on stops", () => {
+  const BARODA = { label: "Baroda", lat: 22.3072, lng: 73.1812 };
+  const AHMEDABAD_PT = { lat: 23.0225, lng: 72.5714 };
+  const MUMBAI_PT = { lat: 19.076, lng: 72.8777 };
+
+  type SearchStop = { id: string; position: number; label: string; lat: number; lng: number };
+  type SearchResult = {
+    id: string;
+    fromStop: SearchStop;
+    toStop: SearchStop;
+    stops: SearchStop[];
+    unitPrice: string;
+    seatsFree: number;
+    pickupDistanceKm: number;
+    dropDistanceKm: number;
+  };
+
+  async function postSearchRide(driver: Agent, totalSeats: number) {
+    const res = await postRide(driver, { ...baseRide, totalSeats, stopovers: [BARODA, SURAT], prices: grid() });
+    expect(res.status).toBe(201);
+    return { rideId: res.body.id as string, stopIds: (res.body.stops as SearchStop[]).map((s) => s.id) };
+  }
+
+  async function signupRider(email = "rider@example.com"): Promise<Agent> {
+    const agent = request.agent(app);
+    await agent
+      .post("/api/auth/signup")
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send({ name: "Test Rider", email, phone: "8888888888", password: "correct-horse", role: "RIDER" });
+    return agent;
+  }
+
+  function search(
+    agent: Agent,
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+    extra: Record<string, unknown> = {},
+  ) {
+    return agent
+      .get("/api/rides/search")
+      .query({ originLat: from.lat, originLng: from.lng, destLat: to.lat, destLng: to.lng, ...extra });
+  }
+
+  async function bookStretch(rider: Agent, rideId: string, stopIds: string[], from: number, to: number, seats = 1) {
+    const res = await rider
+      .post(`/api/rides/${rideId}/bookings`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send({ fromStopId: stopIds[from], toStopId: stopIds[to], seats });
+    expect(res.status).toBe(201);
+  }
+
+  it("finds a mid-route stretch with its stops, pair price and free seats", async () => {
+    const driver = await signupDriver();
+    const { rideId } = await postSearchRide(driver, 3);
+
+    const res = await search(driver, AHMEDABAD_PT, BARODA);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    const ride = res.body[0] as SearchResult;
+    expect(ride.id).toBe(rideId);
+    expect(ride.fromStop).toMatchObject({ position: 0, label: "Ahmedabad" });
+    expect(ride.toStop).toMatchObject({ position: 1, label: "Baroda" });
+    expect(typeof ride.fromStop.id).toBe("string");
+    expect(typeof ride.unitPrice).toBe("string");
+    expect(Number(ride.unitPrice)).toBe(150);
+    expect(ride.seatsFree).toBe(3);
+    expect(ride.stops.map((s) => s.label)).toEqual(["Ahmedabad", "Baroda", "Surat", "Mumbai"]);
+    expect(Object.keys(ride.stops[0]).sort()).toEqual(["id", "label", "lat", "lng", "position"]);
+    expect(ride.pickupDistanceKm).toBe(0);
+    expect(ride.dropDistanceKm).toBe(0);
+  });
+
+  it("finds Baroda → Surat and the full trip with their own prices", async () => {
+    const driver = await signupDriver();
+    await postSearchRide(driver, 3);
+
+    const mid = await search(driver, BARODA, SURAT);
+    expect(mid.body).toHaveLength(1);
+    expect(mid.body[0].fromStop.label).toBe("Baroda");
+    expect(mid.body[0].toStop.label).toBe("Surat");
+    expect(Number(mid.body[0].unitPrice)).toBe(200);
+
+    const full = await search(driver, AHMEDABAD_PT, MUMBAI_PT);
+    expect(full.body).toHaveLength(1);
+    expect(full.body[0].fromStop.label).toBe("Ahmedabad");
+    expect(full.body[0].toStop.label).toBe("Mumbai");
+    expect(Number(full.body[0].unitPrice)).toBe(600);
+  });
+
+  it("does not find a ride travelling the other way (Mumbai → Baroda on Ahmedabad → Mumbai)", async () => {
+    const driver = await signupDriver();
+    await postSearchRide(driver, 3);
+
+    const res = await search(driver, MUMBAI_PT, BARODA);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(0);
+  });
+
+  it("tracks seats per stretch: a 1-seat car booked Ahmedabad → Baroda still sells Baroda → Mumbai", async () => {
+    const driver = await signupDriver();
+    const { rideId, stopIds } = await postSearchRide(driver, 1);
+    await bookStretch(await signupRider(), rideId, stopIds, 0, 1);
+
+    const later = await search(driver, BARODA, MUMBAI_PT);
+    expect(later.body).toHaveLength(1);
+    expect(later.body[0].fromStop.label).toBe("Baroda");
+    expect(later.body[0].toStop.label).toBe("Mumbai");
+    expect(later.body[0].seatsFree).toBe(1);
+
+    const booked = await search(driver, AHMEDABAD_PT, BARODA);
+    expect(booked.body).toHaveLength(0);
+  });
+
+  it("seats=2 hides stretches with only one free seat", async () => {
+    const driver = await signupDriver();
+    const { rideId, stopIds } = await postSearchRide(driver, 2);
+    await bookStretch(await signupRider(), rideId, stopIds, 0, 1);
+
+    expect((await search(driver, AHMEDABAD_PT, BARODA, { seats: 2 })).body).toHaveLength(0);
+    expect((await search(driver, AHMEDABAD_PT, MUMBAI_PT, { seats: 2 })).body).toHaveLength(0);
+    expect((await search(driver, AHMEDABAD_PT, MUMBAI_PT, { seats: 1 })).body[0].seatsFree).toBe(1);
+
+    const free = await search(driver, BARODA, MUMBAI_PT, { seats: 2 });
+    expect(free.body).toHaveLength(1);
+    expect(free.body[0].seatsFree).toBe(2);
+  });
+
+  it("never returns vehicle, driver, contact, price-grid or booking data", async () => {
+    const driver = await signupDriver();
+    await postSearchRide(driver, 3);
+
+    const res = await search(driver, AHMEDABAD_PT, BARODA);
+    expect(res.body).toHaveLength(1);
+    for (const key of ["driver", "vehicle", "rideVehicle", "bookings", "prices", "phone", "email", "name"]) {
+      expect(res.body[0]).not.toHaveProperty(key);
+    }
+  });
+
+  it("still finds an old single-leg ride through its stops 0 and 1", async () => {
+    const driver = await signupDriver();
+    await postRide(driver, { ...baseRide, estimatedCost: "1000.00" });
+
+    const res = await search(driver, AHMEDABAD_PT, MUMBAI_PT);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0]).toMatchObject({ originLabel: "Ahmedabad", destLabel: "Mumbai", seatsFree: 3 });
+    expect(res.body[0].fromStop.position).toBe(0);
+    expect(res.body[0].toStop.position).toBe(1);
+    expect(Number(res.body[0].unitPrice)).toBe(1000);
+  });
+});

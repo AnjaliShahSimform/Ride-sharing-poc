@@ -126,7 +126,7 @@ ridesRouter.post("/", requireRole("DRIVER"), validateBody(createRideSchema), asy
  * /api/rides/search:
  *   get:
  *     summary: Search for rides matching a route, optionally within a time window
- *     description: A real indexed bounding-box query on both origin and destination, ANDed with a departure-time range — not an in-memory filter. Only rides that have not yet departed are returned, at most 100, nearest first (pickup distance plus drop distance, then departure time). The server chooses the search radius itself, widening 10 / 25 / 50 / 100 km and stopping at the first step that finds at least 5 rides. Never includes driver contact or vehicle fields.
+ *     description: Matches on a ride's stops (origin and destination are its first and last stops), so a rider can be picked up at any stop and dropped at any LATER stop — a ride travelling the other way never matches. A real indexed bounding-box query on the stops near the pickup, for rides that also have a stop near the drop, ANDed with a departure-time range (the ride's origin departure) — not an in-memory filter. Per ride, the (pickup stop, later drop stop) pair inside the radius with at least `seats` free on every leg of it and the smallest pickup + drop distance is chosen; seats are counted per stretch from confirmed bookings, so a seat freed at a stop can be sold onward. Only rides that have not yet departed are returned, at most 100, nearest first (pickup distance plus drop distance, then departure time). The server chooses the search radius itself, widening 10 / 25 / 50 / 100 km and stopping at the first step that finds at least 5 rides. Never includes driver contact, vehicle, price-grid or booking fields.
  *     tags: [Rides]
  *     security: [{ cookieAuth: [] }]
  *     parameters:
@@ -136,10 +136,10 @@ ridesRouter.post("/", requireRole("DRIVER"), validateBody(createRideSchema), asy
  *       - { in: query, name: destLng, required: true, schema: { type: number } }
  *       - { in: query, name: earliestDeparture, required: false, description: "Optional. Omit both dates to search by route only (all upcoming rides).", schema: { type: string, format: date-time } }
  *       - { in: query, name: latestDeparture, required: false, schema: { type: string, format: date-time } }
- *       - { in: query, name: seats, required: false, description: "Only rides with at least this many free seats.", schema: { type: integer, minimum: 1, maximum: 8, default: 1 } }
+ *       - { in: query, name: seats, required: false, description: "Only stretches with at least this many free seats on every leg.", schema: { type: integer, minimum: 1, maximum: 8, default: 1 } }
  *     responses:
  *       200:
- *         description: "Matching SCHEDULED rides with at least `seats` free seats, each with its straight-line pickup and drop distances in km (1 decimal)"
+ *         description: "Matching SCHEDULED rides, one entry per ride, each with the matched stretch (fromStop/toStop), its per-seat price, the seats free on it, the ride's stops and the straight-line pickup and drop distances in km (1 decimal)"
  *         content:
  *           application/json:
  *             schema:
@@ -149,8 +149,13 @@ ridesRouter.post("/", requireRole("DRIVER"), validateBody(createRideSchema), asy
  *                   - $ref: '#/components/schemas/Ride'
  *                   - type: object
  *                     properties:
- *                       pickupDistanceKm: { type: number, description: "Distance from the searched origin to the ride's origin" }
- *                       dropDistanceKm: { type: number, description: "Distance from the searched destination to the ride's destination" }
+ *                       pickupDistanceKm: { type: number, description: "Distance from the searched origin to the matched pickup stop (fromStop)" }
+ *                       dropDistanceKm: { type: number, description: "Distance from the searched destination to the matched drop stop (toStop)" }
+ *                       stops: { type: array, description: "The ride's stops in driving order (0 = origin, last = destination). Search results carry no prices grid and no vehicle.", items: { $ref: '#/components/schemas/RideStop' } }
+ *                       fromStop: { $ref: '#/components/schemas/RideStop' }
+ *                       toStop: { $ref: '#/components/schemas/RideStop' }
+ *                       unitPrice: { type: string, example: "380", description: "Per-seat price of the fromStop → toStop pair (decimal string)" }
+ *                       seatsFree: { type: integer, description: "Seats free on every leg of the matched stretch" }
  *       400: { description: "Invalid query, e.g. seats outside 1..8 or coordinates outside India", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       429: { description: "Too many searches (60 per minute per user)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
