@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, cost splitting, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md); the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend currently supports. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md).
+A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md) — its original equal cost-split was replaced by fixed per-seat prices, see "Stopovers and per-seat pricing" below; the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend supported before stopovers. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md). Stopovers and per-seat, per-pair pricing (up to three stopovers per ride, a driver-set price for every pair of stops, booking 1-8 seats between any two stops at a price fixed at booking time) is implemented in the backend per [2026-12-08-stopovers-per-seat-pricing-design.md](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md) and [its plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md); the plan's web tasks (posting/editing with stops, search/booking/my-bookings/driver/admin views) are separate and, until they land, `web/` still posts one route, shows the old shapes (it still reads `costShare`) and `web/src/lib/fare.ts`'s `fareLabel` still describes the old equal split.
 
 ### Admin module
 
@@ -27,7 +27,7 @@ an impossible date is a 400. `/users` never returns `passwordHash`; `/rides`
 returns every ride with a nested `driver` and a `bookedCount` (its `CONFIRMED`
 bookings). `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
 that ride's bookings, confirmed *and* cancelled, each with the rider's full contact
-(`name`, `email`, `phone`), `costShare` and `createdAt`/`cancelledAt`. On the
+(`name`, `email`, `phone`), the booked stretch (`fromLabel`, `toLabel`), `seats`, `unitPrice`, `price` and `createdAt`/`cancelledAt`. On the
 frontend, `Layout.tsx` widens its container to `max-w-7xl` on `/admin/*` paths (every
 other page stays `max-w-3xl`), and `AdminRidesPage` shows a "N booked" button per
 ride that expands an inline rider table (`components/admin/RideBookingsPanel.tsx`,
@@ -154,13 +154,16 @@ verification flag off, i.e. the test suite — still takes `totalSeats` from the
 caller. On edit the seats are written *after* the vehicle check so the lock
 order stays Ride -> Vehicle.
 
-**Fare check.** `estimatedCost` is the *total* trip cost (split among confirmed
-riders) and must be plausible for the route: ₹1–₹10 per km of straight-line
-distance (haversine), never below ₹10 or above ₹50,000, a short hop up to ₹200
-(`src/lib/fare.ts`, enforced in `createRideSchema` on create and edit; the 400
-names the allowed range). `web/src/lib/fare.ts` repeats the numbers to show the
-suggested range in the forms (`FareHint`) — the two packages share no imports, so
-change both. The seed script's fares all sit inside the band.
+**Fare check.** The band applies to a **per-seat** price, for every pair of stops
+(see "Stopovers and per-seat pricing"): each pair's price must be plausible for that
+pair's own straight-line distance — ₹1–₹10 per km (haversine), never below ₹10 or
+above ₹50,000, a short hop up to ₹200 (`src/lib/fare.ts`'s `fareRange`, applied by
+`checkPrices` in `src/lib/routePricing.ts` on create and edit; a 400 message names the
+pair and the allowed range). A ride without stopovers has one pair, 0 → 1, and its
+`estimatedCost` is that price, judged by the same band. Nothing is split among riders
+any more. `web/src/lib/fare.ts` repeats the numbers to show the suggested range in the
+forms (`FareHint`) — the two packages share no imports, so change both. The seed
+script runs every ride's grid through `checkPrices` and fails if one is out of band.
 
 - **The snapshot is a separate table on purpose.** `searchRides`, `getMyRides`
   and the admin rides list call `ride.findMany` with no `select`, so any column
@@ -244,7 +247,7 @@ cd web && npm run build   # frontend production build
 
 ### The stray `DATABASE_URL` gotcha
 
-This machine has a `DATABASE_URL` exported somewhere in the environment (traced to a Claude Code shell snapshot, not a real profile file) pointing at the *other* project's Postgres container on port 5432. `src/config/env.ts` defends against this for the running app and for tests with `dotenv.config({ override: true })` — `.env` always wins there. **Raw `prisma` CLI commands are not covered** (Prisma's CLI does its own env loading and does not override an existing shell var), so `npx prisma migrate dev`, `migrate deploy`, `migrate status`, etc. run outside `npm run prisma:migrate` need `DATABASE_URL=postgresql://postgres:postgres@localhost:5433/ride_sharing?schema=public` prefixed explicitly or they will silently target the wrong database.
+This machine has a `DATABASE_URL` exported somewhere in the environment (traced to a Claude Code shell snapshot, not a real profile file) pointing at the *other* project's Postgres container on port 5432 (on 8 Dec it was instead a hosted Neon URL; check with `env | grep DATABASE_URL`, masking the password). `src/config/env.ts` defends against this for the running app and for tests with `dotenv.config({ override: true })` — `.env` always wins there. **Raw `prisma` CLI commands are not covered** (Prisma's CLI does its own env loading and does not override an existing shell var), so `npx prisma migrate dev`, `migrate deploy`, `migrate status`, etc. run outside `npm run prisma:migrate` need `DATABASE_URL=postgresql://postgres:postgres@localhost:5433/ride_sharing?schema=public` prefixed explicitly or they will silently target the wrong database. The seed has the same problem: it loads dotenv *without* `override`, so the shell variable wins — to seed the local database run `env -u DATABASE_URL -u DIRECT_URL npm run db:seed` and check the `Seeding localhost:5433/ride_sharing` line it prints.
 
 ### Two datasource URLs: `DATABASE_URL` vs `DIRECT_URL`
 
@@ -446,11 +449,11 @@ generation *before* querying Postgres and stores under that generation's key, so
 a late store lands on a key nobody reads again. Entries have a 60s TTL (reclaims
 old generations; also bounds staleness if an `INCR` ever fails). It is optional
 and fail-open like the rate limiter: no `REDIS_URL` or any Redis error → straight
-to Postgres. It is a read cache only — `bookSeat`'s row-locked `UPDATE` still
-decides seat availability, so a stale entry can never cause an overbooking.
+to Postgres. It is a read cache only — `bookSeat`'s per-stretch check under the Ride row
+lock still decides seat availability, so a stale entry can never cause an overbooking.
 
 - **Adding a new write path** that touches `Ride.status`, `seatsAvailable`,
-  route, time or cost (or inserts a ride) must call
+  stops, prices, time or any booking's seats/stretch (or inserts a ride) must call
   `invalidateSearchCacheAfter`/`invalidateSearchCache`, or search will serve
   stale results for up to 60s. Bookings and ride writes done directly through
   Prisma (seed scripts, admin SQL) bypass it for the same reason. Vehicle writes
@@ -491,44 +494,141 @@ process when `RUN_WORKER_IN_PROCESS=true`, or by `worker.ts`.
 
 ### Money and matching — two non-obvious data rules from the design spec
 
-- **Money is always `Decimal`, never `Float`**, end-to-end: `estimatedCost` is validated in `rides.schemas.ts` as a regex-checked *string* (`/^\d+(\.\d{1,2})?$/`), not coerced to a JS number, so it never passes through float arithmetic before reaching Prisma's `@db.Decimal(10, 2)` column.
-- **Matching is a real indexed query, not an in-memory filter.** `rides.service.ts`'s `searchRides` converts a search radius (km) into a lat/lng bounding box (`KM_PER_DEGREE_LAT = 111`, longitude delta scaled by `cos(latitude)`, built per radius by `boxAround`) and ANDs it with an indexed `departureTime` range — see the `@@index` declarations on `Ride` in `prisma/schema.prisma`. The design doc's §4 documents the PostGIS (`ST_DWithin` + GiST index) upgrade path for when bounding-box approximation stops being good enough; that migration is additive, not a redesign.
-- **The server chooses the search radius; the client no longer sends one.** `findMatchingRides` tries `SEARCH_RADIUS_STEPS_KM` = 10, 25, 50, 100 km in order and stops at the first step that has at least `MIN_RESULTS_TO_STOP` (5) rides *after* the date, `seats` and circular filters (the box is a square, so each candidate's haversine pickup and drop distances, from `lib/fare.ts`'s `distanceKm`, must both be `<=` the radius; the last step returns whatever it has, possibly nothing). Each step fetches at most `CANDIDATE_LIMIT` (300) rides, soonest first; the final list is ranked by pickup + drop distance, then `departureTime`, capped at `MAX_SEARCH_RESULTS` (100). Every ride in the response carries `pickupDistanceKm` and `dropDistanceKm` (1 decimal), computed in memory after the query, never selected or stored on `Ride`. `seats` (integer 1..8, default 1, else 400) replaces the old `seatsAvailable > 0` with `seatsAvailable >= seats` and is part of the cache key; a stray `radiusKm` is silently ignored (the schema is non-strict), never a 400.
+- **Money is always `Decimal`, never `Float`**, end-to-end: `estimatedCost` and every `prices[].price` are validated in `rides.schemas.ts` / `routePricing.ts` as regex-checked *strings* (`PRICE_FORMAT`, `/^\d+(\.\d{1,2})?$/`), not coerced to JS numbers, so they never pass through float arithmetic before reaching Prisma's `@db.Decimal(10, 2)` columns; a booking's `price` is `unitPrice.times(seats)` as a `Decimal`.
+- **Matching is a real indexed query, not an in-memory filter.** `rides.service.ts`'s `searchRides` converts a search radius (km) into a lat/lng bounding box (`KM_PER_DEGREE_LAT = 111`, longitude delta scaled by `cos(latitude)`, built per radius by `boxAround`) and runs it against the **stops**: `RideStop` rows inside the pickup box (the `@@index([lat, lng])` on `RideStop`) whose ride is `SCHEDULED`, in the `departureTime` window and has some stop inside the drop box; see "Stopovers and per-seat pricing" for how a pair is then chosen. The design doc's §4 documents the PostGIS (`ST_DWithin` + GiST index) upgrade path for when bounding-box approximation stops being good enough; that migration is additive, not a redesign.
+- **The server chooses the search radius; the client no longer sends one.** `findMatchingRides` tries `SEARCH_RADIUS_STEPS_KM` = 10, 25, 50, 100 km in order and stops at the first step that has at least `MIN_RESULTS_TO_STOP` (5) rides *after* the date, `seats`, circular and per-stretch seat filters (the box is a square, so a stretch only matches if its haversine pickup and drop distances, from `lib/fare.ts`'s `distanceKm`, are both `<=` the radius; the last step returns whatever it has, possibly nothing). Each step fetches at most `CANDIDATE_LIMIT` (300) candidate stops, soonest ride first; the final list is ranked by the matched stretch's pickup + drop distance, then `departureTime`, capped at `MAX_SEARCH_RESULTS` (100). Every ride in the response carries `pickupDistanceKm` and `dropDistanceKm` (1 decimal) — those of the matched stretch — computed in memory after the query, never selected or stored on `Ride`. `seats` (integer 1..8, default 1, else 400) is the number of seats the stretch must have free on every leg, and is part of the cache key; a stray `radiusKm` is silently ignored (the schema is non-strict), never a 400.
 - The last-seat booking concurrency guarantee (design spec §5) is implemented, via the `Booking` model in `prisma/schema.prisma` — see "Bookings and the audit trail" below for how.
 - **Rides are India-only.** On the frontend, Photon's `bbox` (India's rectangle, `web/src/lib/indiaBounds.ts`) plus a `countrycode === "IN"` check in `web/src/lib/photon.ts` keep suggestions in India; on the backend `createRideSchema` / `searchRidesQuerySchema` reject coordinates outside `src/lib/indiaBounds.ts`'s bounding box with a 400 on `originLat`/`destLat`. The box is a coarse approximation (it admits slivers of neighbouring countries); a polygon check is the upgrade path. `createRideSchema` is shared by `POST /api/rides` and `PATCH /api/rides/:id`, so editing can't move a ride abroad.
 - **The search date is optional.** `earliestDeparture`/`latestDeparture` are each optional on `GET /api/rides/search`; with neither, it is a route-only search over every upcoming ride. `findMatchingRides` always clamps the lower bound to "now" (a ride stays `SCHEDULED` for hours after leaving but can't be booked, so departed rides are never listed) and returns at most 100 rides (nearest first, see above). `SearchRidesPage.tsx` takes one optional calendar date and, when set, expands it into the full local day (`${date}T00:00:00` → `${date}T23:59:59.999`); empty means it sends no date params. The cache key uses `""` for a missing bound, so route-only and dated searches never share an entry.
 - **Origin/destination are picked by name, not typed as raw lat/lng.** `web/src/components/LocationPicker.tsx` is a debounced (~400ms, min 3 characters) autocomplete against Photon (`photon.komoot.io`, komoot's OpenStreetMap geocoder — no API key, no signup, free, CORS `*`; replaced Nominatim, which isn't meant for search-as-you-type), called directly from the browser through `web/src/lib/photon.ts`. Labels are short ("Name, City, State"). Selecting a result fills the same lat/lng/label values the form always submitted; nothing on the backend changed. Chosen over Google Maps Places specifically because Google requires a billing account (credit card) to enable any Maps Platform API, which is unnecessary friction for this POC. The dropdown has explicit states (`Searching…`, `No places found`, `Couldn't reach the map service. Try again.`), superseded requests are aborted, typing clears the picked coordinates, and it is a keyboard-operable combobox (Arrow Up/Down, Enter selects only a highlighted option so Enter still submits the form otherwise, Escape and focus loss close the list). Two **opt-in props**, both on only for the search page: `showCurrentLocation` adds a "Use my location" button inside the field (browser geolocation; the picker owns it, the page has no geolocation code), and `showRecent` shows the last five picked places (`web/src/lib/recentPlaces.ts`, `localStorage` key `recentPlaces`, every access in try/catch, per-browser only) when the focused field is empty. PostRidePage uses the plain picker (neither opt-in prop); the edit-ride form (`EditRideForm.tsx`) does not use `LocationPicker` at all and still takes raw lat/lng text inputs.
 - **Search page layout** (`web/src/pages/SearchRidesPage.tsx`): one stacked card — "Leaving from" (current location + recents), "Going to" (recents), one row with the optional date and a Seats stepper (− / number / +, clamped 1..8, default 1, sent as `seats`), then a full-width Search button. There is no radius field (the server picks it). Results show "N rides · nearest first" and, per card, "X km from your pickup · Y km from your drop" when both distance fields are numbers.
 
+### Stopovers and per-seat pricing
+
+Design: [spec](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md),
+[plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md). Replaces the old
+model (one total fare, split evenly among confirmed riders and re-split on every join or
+cancel, with a "your share may change" email). Now a rider sees the exact price up front
+and it never changes.
+
+- **Data.** A ride's route is `RideStop` rows (`position` 0 = origin, highest = destination,
+  anything between a stopover; `@@unique([rideId, position])`, `@@index([lat, lng])`) and its
+  price grid is `RidePrice` rows (`rideId, fromPosition, toPosition, price`, **per seat**, one
+  row for every ordered pair i < j). 0-3 stopovers, so 2-5 stops and 1-10 prices. `Ride`
+  keeps `originLat/Lng/Label`, `destLat/Lng/Label` and `estimatedCost` as **denormalised
+  copies** of stop 0, the last stop and the (0, last) price, for the lists, admin and the
+  coarse search filter; they are written together with the stop rows (`createRide`,
+  `editRide`, `replaceRoute` in `rides/rideRoute.ts`) and must stay in step. `estimatedCost`
+  is the full-trip **per-seat** price, no longer a total. Stops have **no per-stop times**:
+  only `Ride.departureTime` (the origin's) exists. A `Booking` stores `seats`,
+  `fromPosition`/`toPosition`, `fromLabel`/`toLabel` snapshots, `unitPrice` and `price`
+  (`unitPrice` x `seats`); it deliberately does not point at a stop row.
+- **Posting and editing.** `POST /api/rides` and `PATCH /api/rides/:id` (same
+  `createRideSchema`) still take origin/destination fields, plus optional `stopovers`
+  (`[{label, lat, lng}]`, at most 3, driving order, India only, consecutive stops must
+  differ) and `prices` (`[{fromPosition, toPosition, price}]`, a string price per pair,
+  required exactly when there are stopovers). Without stopovers and without `prices` the
+  body is the old one: `estimatedCost` is the single 0 -> 1 price. With stopovers
+  `estimatedCost` is optional and, if sent, must equal the 0 -> last price (else 400); the
+  server stores that price. `checkPrices` (`src/lib/routePricing.ts`, pure, unit-tested)
+  rejects a grid that is incomplete, has a duplicate or out-of-range pair, has a pair
+  outside the fare band, or is not monotonic (a trip never costs less than a trip it
+  contains), and its messages name the pair by stop labels. Ride responses and
+  `GET /api/rides/mine` carry `stops` and `prices` (`routeInclude`). Stop ids are **never
+  reused**: an edit deletes and recreates the stops, so a stale id from an earlier search
+  is a 409 at booking. `editRide` still refuses a ride with confirmed bookings, so a
+  booked ride's route and prices never change under its bookings.
+- **`Ride.seatsAvailable` is a derived display value**, not a counter: free seats on the
+  *fullest leg* of the CONFIRMED bookings (`freeSeatsOnFullestLeg`). `bookSeat` and
+  `cancelBooking` recompute it from scratch; `editRide` resets it to `totalSeats` (no
+  confirmed booking exists then); a driver cancelling the ride leaves it as it was, as
+  before. It is **never consulted to decide availability** — search and booking both use
+  the per-leg sums in `src/modules/bookings/occupancy.ts` (`legOccupancy`: leg k runs stop k
+  -> k+1, a booking from f to t occupies legs f..t-1 and counts its `seats`;
+  `freeSeatsOnStretch`: total minus the fullest leg of the stretch). A seat freed by
+  someone who gets off at stop 1 can be sold again 1 -> 2.
+- **Search matches stops.** `GET /api/rides/search` finds a ride when the rider's pickup is
+  within the radius of one of its stops and the drop is within the radius of a *later*
+  stop that has a price and `seats` free on every leg between them (`matchStretch` in
+  `rides.service.ts`, which keeps the pair with the smallest pickup + drop distance). Each
+  result is the ride's columns plus `stops`, `fromStop`, `toStop` (`{id, position, label,
+  lat, lng}`), `unitPrice` (string) and `seatsFree` for that stretch, with
+  `pickupDistanceKm`/`dropDistanceKm` of the matched stops. The price grid, bookings,
+  driver and vehicle are never in a search result (so never in the Redis cache).
+- **Booking request:** `POST /api/rides/:id/bookings`, body optional and every field
+  optional: `seats` (integer 1-8, default 1), `fromStopId` + `toStopId` (a pair of ids
+  from the ride's `stops`, sent together or not at all; neither means the whole trip,
+  first to last stop) and `expectedPrice` (the per-seat price the rider saw; **never used
+  as the price**, only compared to the server's). The booking's price is always the
+  ride's own `RidePrice` for the stretch x seats, fixed at creation and never
+  recalculated. **400** = malformed request (seats not an integer 1-8, only one stop id,
+  a bad uuid or price format, pickup not before drop); **404** = no such ride; **409** =
+  anything that depends on the ride's current state: a stop id that isn't (or is no
+  longer) on this ride, no price for the stretch, `expectedPrice` differs from the current
+  price ("Search again"), not enough seats free on some leg, the rider already has a
+  CONFIRMED booking on this ride (the partial unique index stays: one per rider per
+  ride), the ride isn't `SCHEDULED`, or it has departed.
+- **Read shapes.** `GET /api/bookings/mine` items: `id, rideId, status, seats, unitPrice,
+  price, fromLabel, toLabel, createdAt`, `ride` (`originLabel`, `destLabel`,
+  `departureTime`, `status` of the whole ride), `driverContact`, `vehicle` (both
+  CONFIRMED-only). The driver's `GET /api/rides/:id/bookings` and the admin
+  `GET /api/admin/rides/:id/bookings` rows carry the same stretch/seats/price fields
+  (`costShare` no longer exists anywhere in the API) plus the contact rules described
+  below.
+- **Emails.** Booking created tells the rider "Your booking: N seats, total ₹X" and the
+  driver "<rider> booked N seats (total ₹X) on <stretch>. Seats still available on that
+  stretch: K" (`seatsLeft` = free seats on the booked stretch after it). Every booking
+  email (created, cancelled, ride cancelled, ride completed) names the booking's **own
+  stretch** (`fromLabel` to `toLabel`), not the ride's whole route. The "your share may
+  change" line and its logic are gone.
+- **Migration.** `20261208120000_add_ride_stops_and_prices` is hand-edited so old data
+  survives: every existing ride gets stops 0/1 from its origin/destination and one
+  `RidePrice` 0 -> 1 equal to its old `estimatedCost` — i.e. an old ride's total fare is
+  **reinterpreted as the per-seat price** (a ride that was 1200 for the car is now 1200
+  a seat); `Booking.costShare` was renamed to `price` and copied to `unitPrice`, so
+  existing bookings keep the share they had, with `seats = 1` and positions 0/1.
+- **Tests.** Unit: `routePricing`, `occupancy`, `templates`; integration: `stops`,
+  `bookings`, `admin`. The seed has no automated test (checked by hand with SQL).
+- **Seed.** Every seeded ride writes its `RideStop` and `RidePrice` rows (a ride without
+  `stopovers` gets stops 0/1 and one price, its `cost`); two Dara rides Ahmedabad ->
+  Vadodara -> Surat -> Mumbai carry full six-pair grids, one with a partial-stretch
+  booking and one with a 2-seat booking. `simulateRide` derives `seatsAvailable` from
+  `legOccupancy` over the CONFIRMED bookings, writes `price = unitPrice x seats` and
+  checks every grid with `checkPrices` (and that `cost` equals the origin -> destination
+  price) so it fails loudly instead of writing data the API would refuse.
+
 ### Bookings and the audit trail
 
-`src/modules/bookings/`'s `bookSeat`, `cancelBooking`, and
-`rides.service.ts`'s `transitionRide` and `editRide` are the four places in
-this codebase where a genuine race condition is possible, and all four
-handle it the same way: a conditional `updateMany` that re-checks a
-precondition under the same row lock that performs the write, rather than
-trusting an earlier unlocked read. `bookSeat`'s version is `UPDATE "Ride" SET
-"seatsAvailable" = "seatsAvailable" - 1 WHERE id = ? AND status = 'SCHEDULED'
-AND "seatsAvailable" > 0`, inside the same transaction as the `Booking`
-insert. Postgres's row lock on that `UPDATE` is what makes two concurrent
-requests for the last seat resolve to exactly one winner — there is no
-explicit `SELECT ... FOR UPDATE` or app-level mutex anywhere in this path,
-and there doesn't need to be. `editRide` uses the same conditional
-`updateMany` (preconditioned on `status = 'SCHEDULED'`) to take the Ride
-row lock *before* checking for `CONFIRMED` bookings — a confirmed booking
-found after that check throws, which rolls back the whole transaction
-including the tentative field update, so a concurrent `bookSeat` can't slip
-a new booking in between the check and the write. All four functions that
-touch both a `Ride` and its `Booking`s take their locks in the same order —
-`Ride` first, then `Booking` — to avoid a cross-transaction deadlock from
-opposite lock ordering. See
+`src/modules/bookings/`'s `bookSeat` and `cancelBooking`, and
+`rides.service.ts`'s `transitionRide`, `editRide` and `closeExpiredRides`, are the places
+in this codebase where a genuine race condition is possible. They serialise on the
+**Ride row**, in two ways. `bookSeat` and `cancelBooking` take it explicitly:
+`SELECT "id" FROM "Ride" WHERE "id" = ? FOR UPDATE` (`cancelBooking` finds the ride
+through the booking, `FOR UPDATE OF r`), then read what they need under it. `bookSeat`
+cannot be a single conditional `UPDATE` any more, because availability is no longer one
+counter: it sums the `seats` of the CONFIRMED bookings overlapping each leg of the
+requested stretch and refuses if any leg lacks room, and that read is only safe while
+no other booking or cancellation of the same ride can interleave — hence the lock
+(READ COMMITTED: every statement after the lock sees what the previous holder
+committed). Two requests for the last seat of a stretch therefore resolve to exactly
+one winner. `transitionRide` and `editRide` (and the expiry job, with
+`FOR UPDATE SKIP LOCKED`) still use the original pattern: a conditional `updateMany`
+that re-checks a precondition under the same row lock that performs the write, rather
+than trusting an earlier unlocked read. `editRide` uses it (preconditioned on `status =
+'SCHEDULED'`) to take the Ride row lock *before* checking for `CONFIRMED` bookings — a
+confirmed booking found after that check throws, which rolls back the whole transaction
+including the tentative field update, so a concurrent `bookSeat` can't slip a new
+booking in between the check and the write. All the functions that touch both a `Ride`
+and its `Booking`s take their locks in the same order — `Ride` first, then `Booking`
+(and `Vehicle` after `Ride`) — to avoid a cross-transaction deadlock from opposite lock
+ordering. See
 [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md)
-§5 for the two alternative approaches considered and why they weren't chosen.
+§5 for the alternatives considered for the original single-counter version, and the
+stopovers spec's "Seat tracking" decision for why it moved to an explicit lock.
 
-`Booking.costShare` is recalculated — for every `CONFIRMED` booking on a
-ride, not just the one that changed — inside the same transaction as any
-booking creation or cancellation, via `bookings.service.ts`'s
-`recalculateShares`. Driver/rider contact info (`name`, `phone`) is returned
+A booking's `price` is fixed when it is created and is never recomputed: nothing is
+re-split when someone else joins or cancels (there is no `recalculateShares` and no
+`COST_RECALCULATED` audit action any more). Driver/rider contact info (`name`, `phone`) is returned
 only alongside a `CONFIRMED` booking, only from `GET /api/bookings/mine` and
 `GET /api/rides/:id/bookings` — `GET /api/rides/search` never selects
 contact fields at all, so "excluded during search" is enforced at the query,
@@ -547,7 +647,7 @@ lists, newest first with an `id` tiebreak. The schema and `Paged<T>` live in
 in the URL.
 
 Every state-changing operation (ride created/cancelled/completed, booking
-created/cancelled, cost recalculated) writes one `AuditLog` row
+created/cancelled) writes one `AuditLog` row
 (`src/lib/auditLog.ts`'s `writeAuditLog`) inside the same transaction as the
 change itself — never as a separate, unguarded write that could drift out of
 sync with what actually happened.

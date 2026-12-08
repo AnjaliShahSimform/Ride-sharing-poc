@@ -3,6 +3,8 @@ import { CreateBucketCommand, DeleteObjectCommand, HeadBucketCommand, PutObjectC
 import { Prisma, PrismaClient, Role, RideStatus, BookingStatus, VehicleStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
+import { freeSeatsOnFullestLeg, freeSeatsOnStretch, legOccupancy } from "../src/modules/bookings/occupancy";
+import { checkPrices } from "../src/lib/routePricing";
 import { auditCleanupWhere, resolveSeedSettings } from "./seedSettings";
 
 // Not `override`: a variable exported in the shell (say an explicit DATABASE_URL
@@ -171,7 +173,7 @@ type VehicleKey = keyof typeof VEHICLE_DEFS;
 // ---------------------------------------------------------------------------
 // Rides and their bookings. Departures are relative to the day the seed runs.
 // Every number that has to agree is derived by simulateRide() from the booking
-// list, never typed by hand: seatsAvailable, each booking's cost share, the
+// list, never typed by hand: seatsAvailable, each booking's price, the
 // cancellation timestamps and the audit trail all come from one timeline.
 // A ride without `vehicle` is a "legacy" ride (posted before vehicles existed):
 // it has no snapshot, which the UI shows as "vehicle details not provided".
@@ -205,6 +207,11 @@ const BHOPAL: Place = { label: "Bhopal", lat: 23.2599, lng: 77.4126 };
 type BookingState = "CONFIRMED" | "RIDER_CANCELLED";
 interface BookingSpec {
   rider: UserKey;
+  // Stop positions (0 = origin, last = destination) and seats; the defaults are
+  // the whole trip and one seat.
+  from?: number;
+  to?: number;
+  seats?: number;
   // CONFIRMED stays confirmed — unless the ride itself is CANCELLED by its
   // driver, in which case it is flipped to CANCELLED along with the ride.
   state: BookingState;
@@ -219,6 +226,12 @@ interface RideSpec {
   // Only for a ride without a vehicle: a ride with one always has the vehicle's
   // seat capacity, exactly as the API sets it.
   seats?: number;
+  // Up to three stops between `from` and `to`, in driving order. With them,
+  // `prices` is the full per-seat grid (key "i-j" for stop i -> stop j) and
+  // `cost` must equal the origin -> destination price; without them, `cost`
+  // is the single per-seat price of the one stretch.
+  stopovers?: Place[];
+  prices?: Record<string, string>;
   cost: string;
   status: RideStatus;
   postedDaysBefore: number;
@@ -237,6 +250,37 @@ const RIDE_SPECS: RideSpec[] = [
   { driver: "dara", vehicle: "swift", from: AHMEDABAD, to: VADODARA, day: -2, hour: 8, cost: "450.00", status: RideStatus.COMPLETED, postedDaysBefore: 8, bookings: [{ rider: "sam", state: "CONFIRMED" }, { rider: "neha", state: "CONFIRMED" }, { rider: "isha", state: "CONFIRMED" }] },
   { driver: "dara", vehicle: "swift", from: AHMEDABAD, to: SURAT, day: 5, hour: 6, cost: "600.00", status: RideStatus.CANCELLED, postedDaysBefore: 7, bookings: [{ rider: "arjun", state: "CONFIRMED" }, { rider: "rohan", state: "CONFIRMED" }] },
   { driver: "dara", from: AHMEDABAD, to: SURAT, day: -20, hour: 7, seats: 3, cost: "500.00", status: RideStatus.COMPLETED, postedDaysBefore: 5, bookings: [{ rider: "rina", state: "CONFIRMED" }, { rider: "sam", state: "CONFIRMED" }] },
+  // Stopovers (Ahmedabad -> Vadodara -> Surat -> Mumbai), per-seat prices for every pair.
+  // Rina rides the first stretch and Sam the rest, so the ride shows 3 of 4 seats free per leg.
+  {
+    driver: "dara",
+    vehicle: "swift",
+    from: AHMEDABAD,
+    to: MUMBAI,
+    stopovers: [VADODARA, SURAT],
+    prices: { "0-1": "300.00", "1-2": "350.00", "2-3": "650.00", "0-2": "600.00", "1-3": "950.00", "0-3": "1200.00" },
+    day: 7,
+    hour: 6,
+    cost: "1200.00",
+    status: RideStatus.SCHEDULED,
+    postedDaysBefore: 5,
+    bookings: [{ rider: "rina", state: "CONFIRMED", from: 0, to: 1 }, { rider: "sam", state: "CONFIRMED", from: 1, to: 3 }],
+  },
+  // Same route, one rider booking two seats for the whole trip.
+  {
+    driver: "dara",
+    vehicle: "swift",
+    from: AHMEDABAD,
+    to: MUMBAI,
+    stopovers: [VADODARA, SURAT],
+    prices: { "0-1": "320.00", "1-2": "380.00", "2-3": "700.00", "0-2": "650.00", "1-3": "1050.00", "0-3": "1350.00" },
+    day: 13,
+    hour: 7,
+    cost: "1350.00",
+    status: RideStatus.SCHEDULED,
+    postedDaysBefore: 4,
+    bookings: [{ rider: "neha", state: "CONFIRMED", seats: 2 }],
+  },
 
   // --- Ravi (Creta, 4 seats) — long-haul north/south. ---
   { driver: "ravi", vehicle: "creta", from: DELHI, to: JAIPUR, day: 4, hour: 6, cost: "900.00", status: RideStatus.SCHEDULED, postedDaysBefore: 5 },
@@ -274,12 +318,14 @@ const RIDE_SPECS: RideSpec[] = [
 
 // ---------------------------------------------------------------------------
 // Replays one ride's history in time order and returns every row the ride
-// needs. It mirrors what the services do: a booking splits the cost evenly
-// among CONFIRMED riders (recalculateShares) and writes Booking CREATED + Ride
-// COST_RECALCULATED; a rider cancelling writes Booking CANCELLED, gives the
-// seat back and re-splits; a driver cancelling the ride flips the remaining
-// CONFIRMED bookings to CANCELLED but does NOT give seats back, and does not
-// re-split (transitionRide); completing leaves bookings as they are.
+// needs. It mirrors what the services do: a booking fixes its price at the
+// ride's per-seat price for its stretch times its seats and writes Booking
+// CREATED (the price never changes afterwards); a rider cancelling writes
+// Booking CANCELLED and gives its seats back on its own stretch; a driver
+// cancelling the ride flips the remaining CONFIRMED bookings to CANCELLED but
+// does NOT give seats back (transitionRide); completing leaves bookings as
+// they are. seatsAvailable is derived like the services do: free seats on the
+// fullest leg of the CONFIRMED bookings (occupancy.ts).
 // ---------------------------------------------------------------------------
 type AuditRow = Prisma.AuditLogCreateManyInput;
 
@@ -290,6 +336,23 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
   const driverId = ids[spec.driver];
   const cost = new Prisma.Decimal(spec.cost);
   const bookingSpecs = spec.bookings ?? [];
+  const rideName = `Ride ${spec.from.label}->${spec.to.label}`;
+
+  // Stops 0..n and the per-seat price grid. A ride without stopovers has the one
+  // pair 0 -> 1 priced at `cost`. The grid goes through the same rules the API
+  // applies (complete, inside the fare band, monotonic), so the seed fails loudly
+  // instead of writing data the app would refuse.
+  const stops: Place[] = [spec.from, ...(spec.stopovers ?? []), spec.to];
+  const lastStop = stops.length - 1;
+  const priceGrid: Record<string, string> = spec.prices ?? { [`0-${lastStop}`]: spec.cost };
+  const pairPrices = Object.entries(priceGrid).map(([pair, price]) => {
+    const [fromPosition, toPosition] = pair.split("-").map(Number);
+    return { fromPosition, toPosition, price };
+  });
+  const priceIssues = checkPrices(stops, pairPrices);
+  if (priceIssues.length > 0) throw new Error(`${rideName}: ${priceIssues.map((i) => i.message).join("; ")}`);
+  if (!cost.equals(new Prisma.Decimal(priceGrid[`0-${lastStop}`]))) throw new Error(`${rideName}: cost must equal the origin -> destination price`);
+  const pairPrice = (from: number, to: number) => new Prisma.Decimal(priceGrid[`${from}-${to}`]);
 
   const vehicleDef = spec.vehicle ? VEHICLE_DEFS[spec.vehicle] : undefined;
   if (spec.vehicle && vehicleDef) {
@@ -301,13 +364,21 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
   }
   const totalSeats = vehicleDef ? vehicleDef.seatCapacity : spec.seats;
   if (totalSeats === undefined) throw new Error(`Ride ${spec.from.label}->${spec.to.label}: a ride without a vehicle needs "seats"`);
-  if (bookingSpecs.length > totalSeats) throw new Error(`Ride ${spec.from.label}->${spec.to.label}: more bookings than seats`);
   if (spec.closedBySystem && spec.status === RideStatus.COMPLETED && bookingSpecs.length === 0) throw new Error("A system-completed ride needs confirmed riders");
   if (spec.closedBySystem && spec.status === RideStatus.CANCELLED && bookingSpecs.length > 0) throw new Error("A system-expired ride has no bookings");
-  for (const b of bookingSpecs) {
+  // Every booking's stretch, resolved from the spec's defaults.
+  const stretches = bookingSpecs.map((b) => ({
+    from: b.from ?? 0,
+    to: b.to ?? lastStop,
+    seats: b.seats ?? 1,
+  }));
+  bookingSpecs.forEach((b, idx) => {
     if (!USER_DEFS[b.rider].roles.some((r) => r === Role.RIDER)) throw new Error(`${b.rider} is not a RIDER`);
     if (b.rider === spec.driver) throw new Error(`${b.rider} cannot book their own ride`);
-  }
+    const { from, to, seats } = stretches[idx];
+    if (!(from >= 0 && from < to && to <= lastStop)) throw new Error(`${rideName}: ${b.rider}'s stretch ${from} -> ${to} is not on the route`);
+    if (!Number.isInteger(seats) || seats < 1 || seats > 8) throw new Error(`${rideName}: ${b.rider}'s seats must be 1..8`);
+  });
 
   const audits: AuditRow[] = [];
   const audit = (action: string, actorId: string, at: Date, metadata?: Prisma.InputJsonValue, entityType = "Ride", entityId = rideId) => {
@@ -339,37 +410,35 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
 
   const bookingIds = bookingSpecs.map(() => randomUUID());
   const confirmed = new Set<number>();
-  const lastShare: Prisma.Decimal[] = bookingSpecs.map(() => cost);
+  // A booking's price is fixed when it is made: the stretch's per-seat price times its seats.
+  const unitPrices = stretches.map((s) => pairPrice(s.from, s.to));
+  const prices = stretches.map((s, idx) => unitPrices[idx].times(s.seats));
   const cancelledAt: (Date | null)[] = bookingSpecs.map(() => null);
   let lastEventAt = createdAt;
-
-  const recalc = (at: Date) => {
-    if (confirmed.size === 0) return;
-    const share = cost.dividedBy(confirmed.size).toDecimalPlaces(2);
-    for (const idx of confirmed) lastShare[idx] = share;
-    audit("COST_RECALCULATED", "system", new Date(at.getTime() + 1000), {
-      shares: [...confirmed].map((idx) => ({ bookingId: bookingIds[idx], costShare: share.toString() })),
-    });
-  };
+  const confirmedStretches = () => [...confirmed].map((idx) => ({ fromPosition: stretches[idx].from, toPosition: stretches[idx].to, seats: stretches[idx].seats }));
 
   for (const ev of events) {
     const riderId = ids[bookingSpecs[ev.idx].rider];
     if (ev.kind === "BOOK") {
+      // The same check bookSeat makes: every leg of the stretch must have room.
+      const { from, to, seats } = stretches[ev.idx];
+      if (freeSeatsOnStretch(totalSeats, legOccupancy(confirmedStretches(), lastStop), from, to) < seats) {
+        throw new Error(`${rideName}: not enough seats for ${bookingSpecs[ev.idx].rider}'s booking`);
+      }
       confirmed.add(ev.idx);
-      audit("CREATED", riderId, ev.at, { rideId }, "Booking", bookingIds[ev.idx]);
+      audit("CREATED", riderId, ev.at, { rideId, fromPosition: from, toPosition: to, seats, price: prices[ev.idx].toString() }, "Booking", bookingIds[ev.idx]);
     } else {
       confirmed.delete(ev.idx);
       cancelledAt[ev.idx] = ev.at;
       audit("CANCELLED", riderId, ev.at, { rideId }, "Booking", bookingIds[ev.idx]);
     }
-    recalc(ev.at);
     lastEventAt = ev.at;
   }
 
-  // Seats taken = CONFIRMED bookings at this point. A rider's cancellation gave
-  // its seat back; a driver cancelling the ride below does not (seatsAvailable
-  // is left as it was, like the real transition).
-  const seatsAvailable = totalSeats - confirmed.size;
+  // Free seats on the fullest leg of the CONFIRMED bookings at this point. A
+  // rider's cancellation gave its seats back; a driver cancelling the ride
+  // below does not (seatsAvailable is left as it was, like the real transition).
+  const seatsAvailable = freeSeatsOnFullestLeg(totalSeats, legOccupancy(confirmedStretches(), lastStop));
 
   if (spec.status === RideStatus.COMPLETED) {
     if (spec.closedBySystem) {
@@ -409,18 +478,29 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
     createdAt,
   };
 
+  // Fresh ids every run: a booking points at a stop by id, and ids are never reused.
+  const stopRows: Prisma.RideStopCreateManyInput[] = stops.map((place, position) => ({
+    id: randomUUID(),
+    rideId,
+    position,
+    label: place.label,
+    lat: place.lat,
+    lng: place.lng,
+  }));
+  const priceRows: Prisma.RidePriceCreateManyInput[] = pairPrices.map((p) => ({ rideId, ...p }));
+
   const bookingRows: Prisma.BookingCreateManyInput[] = bookingSpecs.map((b, idx) => ({
     id: bookingIds[idx],
     rideId,
     riderId: ids[b.rider],
     status: cancelledAt[idx] ? BookingStatus.CANCELLED : BookingStatus.CONFIRMED,
-    seats: 1,
-    fromPosition: 0,
-    toPosition: 1,
-    fromLabel: spec.from.label,
-    toLabel: spec.to.label,
-    unitPrice: cost,
-    price: lastShare[idx],
+    seats: stretches[idx].seats,
+    fromPosition: stretches[idx].from,
+    toPosition: stretches[idx].to,
+    fromLabel: stops[stretches[idx].from].label,
+    toLabel: stops[stretches[idx].to].label,
+    unitPrice: unitPrices[idx],
+    price: prices[idx],
     createdAt: bookedAt[idx],
     cancelledAt: cancelledAt[idx],
   }));
@@ -437,7 +517,7 @@ function simulateRide(spec: RideSpec, ids: Record<UserKey, string>, vehicleIds: 
         }
       : undefined;
 
-  return { rideRow, bookingRows, snapshotRow, audits };
+  return { rideRow, stopRows, priceRows, bookingRows, snapshotRow, audits };
 }
 
 async function main() {
@@ -486,7 +566,7 @@ async function main() {
     }),
   });
   await prisma.booking.deleteMany({ where: { ride: { driverId: { in: seededDriverIds } } } });
-  await prisma.ride.deleteMany({ where: { driverId: { in: seededDriverIds } } }); // cascades RideVehicle
+  await prisma.ride.deleteMany({ where: { driverId: { in: seededDriverIds } } }); // cascades RideVehicle, RideStop, RidePrice
   await prisma.vehicle.deleteMany({ where: { ownerId: { in: seededDriverIds } } }); // cascades VehicleDocument
 
   // The rows are gone; take their files out of the bucket too (best effort — an
@@ -608,16 +688,22 @@ async function main() {
   // Rides, their bookings and the audit trail, all from simulateRide().
   const rideRows: Prisma.RideCreateManyInput[] = [];
   const bookingRows: Prisma.BookingCreateManyInput[] = [];
+  const stopRows: Prisma.RideStopCreateManyInput[] = [];
+  const priceRows: Prisma.RidePriceCreateManyInput[] = [];
   const snapshotRows: Prisma.RideVehicleCreateManyInput[] = [];
   const auditRows: AuditRow[] = [...vehicleAudits];
   for (const spec of RIDE_SPECS) {
     const sim = simulateRide(spec, ids, vehicleIds);
     rideRows.push(sim.rideRow);
+    stopRows.push(...sim.stopRows);
+    priceRows.push(...sim.priceRows);
     bookingRows.push(...sim.bookingRows);
     if (sim.snapshotRow) snapshotRows.push(sim.snapshotRow);
     auditRows.push(...sim.audits);
   }
   await prisma.ride.createMany({ data: rideRows });
+  await prisma.rideStop.createMany({ data: stopRows });
+  await prisma.ridePrice.createMany({ data: priceRows });
   await prisma.rideVehicle.createMany({ data: snapshotRows });
   await prisma.booking.createMany({ data: bookingRows });
   await prisma.auditLog.createMany({ data: auditRows });
