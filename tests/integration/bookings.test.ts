@@ -128,3 +128,267 @@ describe("GET /api/bookings/mine", () => {
     expect(res.status).toBe(400);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stopovers and multi-seat bookings.
+// Stops: 0 Ahmedabad, 1 Baroda, 2 Surat, 3 Mumbai. Legs: 0 A->Baroda,
+// 1 Baroda->Surat, 2 Surat->Mumbai.
+// ---------------------------------------------------------------------------
+
+const ROUTE_PRICES: Record<string, string> = {
+  "0-1": "150.00",
+  "0-2": "300.00",
+  "0-3": "600.00",
+  "1-2": "200.00",
+  "1-3": "500.00",
+  "2-3": "300.00",
+};
+
+function routeGrid() {
+  return Object.entries(ROUTE_PRICES).map(([k, price]) => {
+    const [fromPosition, toPosition] = k.split("-").map(Number);
+    return { fromPosition, toPosition, price };
+  });
+}
+
+const BARODA = { label: "Baroda", lat: 22.3072, lng: 73.1812 };
+const SURAT = { label: "Surat", lat: 21.1702, lng: 72.8311 };
+
+function stopoverRideBody(totalSeats: number) {
+  const { estimatedCost: _ignored, ...base } = oneSeatRide;
+  return { ...base, totalSeats, stopovers: [BARODA, SURAT], prices: routeGrid() };
+}
+
+type Stop = { id: string; position: number; label: string };
+
+async function postStopoverRide(driver: Agent, totalSeats: number) {
+  const res = await driver.post("/api/rides").set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE).send(stopoverRideBody(totalSeats));
+  expect(res.status).toBe(201);
+  const stops = res.body.stops as Stop[];
+  return { rideId: res.body.id as string, stopIds: stops.map((s) => s.id) };
+}
+
+function book(agent: Agent, rideId: string, body?: Record<string, unknown>) {
+  const req = agent.post(`/api/rides/${rideId}/bookings`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
+  return body === undefined ? req : req.send(body);
+}
+
+function stretch(stopIds: string[], from: number, to: number, extra: Record<string, unknown> = {}) {
+  return { fromStopId: stopIds[from], toStopId: stopIds[to], ...extra };
+}
+
+async function riders(count: number): Promise<Agent[]> {
+  const agents: Agent[] = [];
+  for (let i = 0; i < count; i++) {
+    agents.push(await signup(`rider-${i}@example.com`, "RIDER"));
+  }
+  return agents;
+}
+
+async function confirmedSeatsPerLeg(rideId: string): Promise<number[]> {
+  const confirmed = await prisma.booking.findMany({ where: { rideId, status: "CONFIRMED" } });
+  const legs = [0, 0, 0];
+  for (const b of confirmed) {
+    for (let k = b.fromPosition; k < b.toPosition; k++) legs[k] += b.seats;
+  }
+  return legs;
+}
+
+describe("POST /api/rides/:id/bookings — stretch race safety", () => {
+  it("race: lets exactly one of two riders win the last seat of the same stretch", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 1);
+    const [a, b] = await riders(2);
+
+    const results = await Promise.all([book(a, rideId, stretch(stopIds, 1, 2)), book(b, rideId, stretch(stopIds, 1, 2))]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await prisma.booking.count({ where: { rideId, status: "CONFIRMED" } })).toBe(1);
+  });
+
+  it("race: lets both riders book disjoint stretches of a 1-seat car", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 1);
+    const [a, b] = await riders(2);
+
+    const results = await Promise.all([book(a, rideId, stretch(stopIds, 0, 1)), book(b, rideId, stretch(stopIds, 1, 3))]);
+
+    expect(results.map((r) => r.status)).toEqual([201, 201]);
+    expect(await confirmedSeatsPerLeg(rideId)).toEqual([1, 1, 1]);
+    const ride = await prisma.ride.findUniqueOrThrow({ where: { id: rideId } });
+    expect(ride.seatsAvailable).toBe(0);
+  });
+
+  it("race: lets only one of two overlapping stretches win on a 1-seat car", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 1);
+    const [a, b] = await riders(2);
+
+    const results = await Promise.all([book(a, rideId, stretch(stopIds, 0, 2)), book(b, rideId, stretch(stopIds, 1, 3))]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(Math.max(...(await confirmedSeatsPerLeg(rideId)))).toBeLessThanOrEqual(1);
+  });
+
+  it("race: a 2-seat and a 1-seat booking racing for 2 seats -> exactly one wins", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId } = await postStopoverRide(driver, 2);
+    const [a, b] = await riders(2);
+
+    // 2 + 1 = 3 seats wanted on every leg of a 2-seat car: only one can win.
+    const results = await Promise.all([book(a, rideId, { seats: 2 }), book(b, rideId, { seats: 1 })]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    const legs = await confirmedSeatsPerLeg(rideId);
+    expect(Math.max(...legs)).toBeLessThanOrEqual(2);
+    const ride = await prisma.ride.findUniqueOrThrow({ where: { id: rideId } });
+    expect(ride.seatsAvailable).toBe(2 - Math.max(...legs));
+  });
+});
+
+describe("POST /api/rides/:id/bookings — seats, stretch and price", () => {
+  it("charges unitPrice x seats and snapshots the stretch", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    const res = await book(a, rideId, stretch(stopIds, 1, 2, { seats: 2 }));
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ seats: 2, fromPosition: 1, toPosition: 2, fromLabel: "Baroda", toLabel: "Surat" });
+    expect(Number(res.body.unitPrice)).toBe(200);
+    expect(Number(res.body.price)).toBe(400);
+    expect(res.body).not.toHaveProperty("costShare");
+    const ride = await prisma.ride.findUniqueOrThrow({ where: { id: rideId } });
+    expect(ride.seatsAvailable).toBe(1);
+  });
+
+  it("books the whole trip for 1 seat when the body is empty", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    const res = await book(a, rideId);
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ seats: 1, fromPosition: 0, toPosition: 3, fromLabel: "Ahmedabad", toLabel: "Mumbai" });
+    expect(Number(res.body.unitPrice)).toBe(600);
+    expect(Number(res.body.price)).toBe(600);
+  });
+
+  it("rejects an expectedPrice that differs from the pair's price with 409, accepts a matching one", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    const wrong = await book(a, rideId, stretch(stopIds, 0, 1, { expectedPrice: "149.00" }));
+    expect(wrong.status).toBe(409);
+
+    const right = await book(a, rideId, stretch(stopIds, 0, 1, { expectedPrice: "150" }));
+    expect(right.status).toBe(201);
+  });
+
+  it("rejects a stop id from another ride with 409", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const first = await postStopoverRide(driver, 3);
+    const second = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    const res = await book(a, first.rideId, { fromStopId: second.stopIds[0], toStopId: first.stopIds[2] });
+
+    expect(res.status).toBe(409);
+    expect(await prisma.booking.count()).toBe(0);
+  });
+
+  it("rejects a stop id deleted by an edit with 409", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const edit = await driver.patch(`/api/rides/${rideId}`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE).send(stopoverRideBody(3));
+    expect(edit.status).toBe(200);
+    const [a] = await riders(1);
+
+    const res = await book(a, rideId, stretch(stopIds, 0, 1));
+
+    expect(res.status).toBe(409);
+    expect(await prisma.booking.count()).toBe(0);
+  });
+
+  it("rejects from >= to with 400", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    expect((await book(a, rideId, stretch(stopIds, 2, 1))).status).toBe(400);
+    expect((await book(a, rideId, stretch(stopIds, 1, 1))).status).toBe(400);
+    expect(await prisma.booking.count()).toBe(0);
+  });
+
+  it("rejects only one stop id with 400", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    expect((await book(a, rideId, { fromStopId: stopIds[1] })).status).toBe(400);
+    expect((await book(a, rideId, { toStopId: stopIds[2] })).status).toBe(400);
+    expect(await prisma.booking.count()).toBe(0);
+  });
+
+  it.each([0, 9, 1.5, "2"])("rejects seats %o with 400", async (seats) => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId } = await postStopoverRide(driver, 3);
+    const [a] = await riders(1);
+
+    const res = await book(a, rideId, { seats });
+
+    expect(res.status).toBe(400);
+    expect(await prisma.booking.count()).toBe(0);
+  });
+
+  it("refuses more seats than free on the stretch with 409 while a non-overlapping stretch is still bookable", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 3);
+    const [a, b, c] = await riders(3);
+
+    expect((await book(a, rideId, stretch(stopIds, 0, 2, { seats: 2 }))).status).toBe(201);
+
+    const tooMany = await book(b, rideId, stretch(stopIds, 1, 3, { seats: 2 }));
+    expect(tooMany.status).toBe(409);
+    expect(tooMany.body.message).toBe("Not enough seats available");
+
+    expect((await book(c, rideId, stretch(stopIds, 2, 3, { seats: 3 }))).status).toBe(201);
+  });
+});
+
+describe("cancelling on a stopover ride", () => {
+  it("frees seats only on the cancelled booking's own stretch", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 1);
+    const [a, b, c, d] = await riders(4);
+
+    const first = await book(a, rideId, stretch(stopIds, 0, 1));
+    expect(first.status).toBe(201);
+    expect((await book(b, rideId, stretch(stopIds, 1, 3))).status).toBe(201);
+
+    const cancel = await a.patch(`/api/bookings/${first.body.id}/cancel`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
+    expect(cancel.status).toBe(200);
+    expect(await confirmedSeatsPerLeg(rideId)).toEqual([0, 1, 1]);
+
+    // Baroda->Mumbai is still taken; Ahmedabad->Baroda is free again.
+    expect((await book(c, rideId, stretch(stopIds, 1, 2))).status).toBe(409);
+    expect((await book(d, rideId, stretch(stopIds, 0, 1))).status).toBe(201);
+  });
+
+  it("cancelling the ride cancels every booking", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const { rideId, stopIds } = await postStopoverRide(driver, 2);
+    const [a, b] = await riders(2);
+    expect((await book(a, rideId, stretch(stopIds, 0, 1))).status).toBe(201);
+    expect((await book(b, rideId, stretch(stopIds, 1, 3, { seats: 2 }))).status).toBe(201);
+
+    const res = await driver.patch(`/api/rides/${rideId}/cancel`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
+
+    expect(res.status).toBe(200);
+    expect(await prisma.booking.count({ where: { rideId, status: "CONFIRMED" } })).toBe(0);
+    expect(await prisma.booking.count({ where: { rideId, status: "CANCELLED" } })).toBe(2);
+  });
+});

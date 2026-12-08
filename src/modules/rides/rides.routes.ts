@@ -5,6 +5,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.middleware";
 import { bookingLimiter, searchLimiter, writeLimiter } from "../../middleware/rateLimit";
 import { validateBody, validateQuery } from "../../middleware/validate";
 import { createBookingHandler, getRideBookingsHandler } from "../bookings/bookings.controller";
+import { createBookingSchema } from "../bookings/bookings.schemas";
 import {
   cancelRideHandler,
   completeRideHandler,
@@ -280,17 +281,55 @@ ridesRouter.patch("/:id/complete", requireRole("DRIVER"), asyncHandler(completeR
  * @swagger
  * /api/rides/{id}/bookings:
  *   post:
- *     summary: Book a seat on this ride (rider only)
- *     description: Race-safe — a single conditional atomic UPDATE guarantees exactly one winner when two riders race for the last seat.
+ *     summary: Book 1-8 seats between two stops of this ride (rider only)
+ *     description: >-
+ *       Race-safe. The request takes the Ride row lock, sums the seats of every CONFIRMED booking
+ *       overlapping each leg of the requested stretch, and refuses if any leg lacks room, so two riders
+ *       racing for the last seat of a stretch get exactly one winner while disjoint stretches of the
+ *       same car can both be booked. The per-seat price is always looked up on the server from the
+ *       ride's price grid and fixed on the booking (`price` = `unitPrice` x `seats`). The body is
+ *       optional: with no stop ids the booking covers the whole trip (first to last stop), for 1 seat
+ *       unless `seats` says otherwise. One confirmed booking per rider per ride.
  *     tags: [Bookings]
  *     security: [{ cookieAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string, format: uuid } }]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               seats: { type: integer, minimum: 1, maximum: 8, default: 1 }
+ *               fromStopId: { type: string, format: uuid, description: "Pickup stop id (from the ride's stops). Send with toStopId or not at all." }
+ *               toStopId: { type: string, format: uuid, description: "Drop stop id; must come after the pickup stop." }
+ *               expectedPrice: { type: string, description: "The per-seat price the rider saw, e.g. \"200.00\". A mismatch with the current price is a 409; never used as the price." }
  *     responses:
- *       201: { description: Booking confirmed, content: { application/json: { schema: { $ref: '#/components/schemas/Booking' } } } }
+ *       201:
+ *         description: Booking confirmed
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 id: { type: string, format: uuid }
+ *                 rideId: { type: string, format: uuid }
+ *                 riderId: { type: string, format: uuid }
+ *                 status: { type: string, enum: [CONFIRMED] }
+ *                 seats: { type: integer }
+ *                 fromPosition: { type: integer, description: "Position of the pickup stop (0 = origin)" }
+ *                 toPosition: { type: integer }
+ *                 fromLabel: { type: string, description: "Snapshot of the pickup stop's label" }
+ *                 toLabel: { type: string }
+ *                 unitPrice: { type: string, description: "Per-seat price, decimal as a string" }
+ *                 price: { type: string, description: "Total, unitPrice x seats, decimal as a string" }
+ *                 createdAt: { type: string, format: date-time }
+ *                 cancelledAt: { type: string, format: date-time, nullable: true }
+ *       400: { description: "Bad seats (not an integer 1-8), only one stop id sent, or the pickup stop isn't before the drop stop", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       403: { description: Caller isn't a RIDER, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       404: { description: Ride not found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       429: { description: "Too many booking attempts (10 per minute per user)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
- *       409: { description: "No seats available, the ride isn't open for booking, or it has already departed", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       409: { description: "Not enough seats free on the stretch, a stop id that isn't (or is no longer) on this ride, expectedPrice differs from the current price, the rider already has a booking on this ride, the ride isn't open for booking, or it has already departed", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *   get:
  *     summary: List bookings for this ride (driver, own ride only)
  *     description: Rider contact info (name and phone, as `riderContact`) is included only for CONFIRMED bookings. `riderName` (name only) and `cancelledAt` are always present, so a cancelled booking still shows who cancelled and when; the phone is never returned for it.
@@ -302,5 +341,11 @@ ridesRouter.patch("/:id/complete", requireRole("DRIVER"), asyncHandler(completeR
  *       403: { description: Not this ride's driver, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       404: { description: Ride not found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
-ridesRouter.post("/:id/bookings", requireRole("RIDER"), bookingLimiter, asyncHandler(createBookingHandler));
+ridesRouter.post(
+  "/:id/bookings",
+  requireRole("RIDER"),
+  bookingLimiter,
+  validateBody(createBookingSchema),
+  asyncHandler(createBookingHandler),
+);
 ridesRouter.get("/:id/bookings", requireRole("DRIVER"), asyncHandler(getRideBookingsHandler));

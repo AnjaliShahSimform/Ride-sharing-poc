@@ -1,50 +1,33 @@
 import { BookingStatus, Prisma } from "@prisma/client";
-import { ConflictError, ForbiddenError, NotFoundError } from "../../lib/AppError";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
 import { type PageQuery, pageArgs } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCacheAfter } from "../../lib/searchCache";
 import { notifyBookingCancelled, notifyBookingCreated } from "../notifications/notify";
+import { routeInclude } from "../rides/rideRoute";
+import { type CreateBookingInput, createBookingSchema } from "./bookings.schemas";
+import { freeSeatsOnFullestLeg, freeSeatsOnStretch, legOccupancy } from "./occupancy";
 
 const ALREADY_BOOKED_MESSAGE = "You already have a booking on this ride";
 
-function splitCost(totalCost: Prisma.Decimal, confirmedCount: number): Prisma.Decimal {
-  return totalCost.dividedBy(confirmedCount).toDecimalPlaces(2);
-}
-
-// Recomputes and persists every CONFIRMED booking's share for this ride, and
-// writes one audit entry listing the new shares. Called after any change to
-// the confirmed-booking count (a new booking, or a cancellation). Returns the
-// new share value, or undefined if there are no confirmed bookings left.
-export async function recalculateShares(tx: Prisma.TransactionClient, rideId: string, totalCost: Prisma.Decimal) {
-  const confirmed = await tx.booking.findMany({ where: { rideId, status: BookingStatus.CONFIRMED } });
-  if (confirmed.length === 0) {
-    return undefined;
-  }
-
-  const share = splitCost(totalCost, confirmed.length);
-  await tx.booking.updateMany({
-    where: { rideId, status: BookingStatus.CONFIRMED },
-    data: { price: share },
-  });
-  await writeAuditLog(tx, "Ride", rideId, "COST_RECALCULATED", "system", {
-    shares: confirmed.map((b) => ({ bookingId: b.id, costShare: share.toString() })),
-  });
-
-  return share;
-}
-
-// The single most important function in this module: two concurrent calls
-// for the same ride's last seat must result in exactly one CONFIRMED
-// booking. See design spec §5 for why the conditional UPDATE is race-safe
-// without an explicit lock statement.
-async function bookSeatTransaction(rideId: string, riderId: string) {
+// Booking a stretch of a ride. Seat availability is derived, never stored as a
+// counter: under the Ride row lock we sum the seats of every CONFIRMED booking
+// overlapping each leg the new booking covers (occupancy.ts) and refuse if any
+// leg lacks room. Every booking and cancellation of one ride serialises on that
+// lock, so two requests for the last seat of a stretch can't both see it free
+// (READ COMMITTED: each statement after the lock reads what the previous
+// holder committed). Lock order is Ride -> Booking, same as transitionRide and
+// editRide. Ride.seatsAvailable is only a display value recomputed here.
+async function bookSeatTransaction(rideId: string, riderId: string, input: CreateBookingInput) {
   return prisma.$transaction(async (tx) => {
-    const ride = await tx.ride.findUnique({ where: { id: rideId }, include: { driver: true } });
-    if (!ride) {
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Ride" WHERE "id" = ${rideId} FOR UPDATE`;
+    if (locked.length === 0) {
       throw new NotFoundError("Ride not found");
     }
+
+    const ride = await tx.ride.findUniqueOrThrow({ where: { id: rideId }, include: { driver: true, ...routeInclude } });
     if (ride.status !== "SCHEDULED") {
       throw new ConflictError("This ride is not open for booking");
     }
@@ -52,9 +35,9 @@ async function bookSeatTransaction(rideId: string, riderId: string) {
       throw new ConflictError("This ride has already departed");
     }
 
-    // Friendly fast path only. Two concurrent requests can both pass this read,
-    // so the real guarantee is the partial unique index on CONFIRMED bookings,
-    // caught in bookSeat below.
+    // Friendly fast path only. Two concurrent requests from one rider both
+    // serialise on the Ride lock, but the partial unique index on CONFIRMED
+    // bookings stays the real guarantee, caught in bookSeat below.
     const existing = await tx.booking.findFirst({
       where: { rideId, riderId, status: BookingStatus.CONFIRMED },
       select: { id: true },
@@ -63,55 +46,96 @@ async function bookSeatTransaction(rideId: string, riderId: string) {
       throw new ConflictError(ALREADY_BOOKED_MESSAGE);
     }
 
-    const result = await tx.ride.updateMany({
-      where: { id: rideId, status: "SCHEDULED", seatsAvailable: { gt: 0 } },
-      data: { seatsAvailable: { decrement: 1 } },
-    });
-    if (result.count === 0) {
-      throw new ConflictError("No seats available");
+    const stops = ride.stops;
+    if (stops.length < 2) {
+      throw new ConflictError("This ride has no bookable route");
+    }
+    let from = stops[0];
+    let to = stops[stops.length - 1];
+    if (input.fromStopId !== undefined && input.toStopId !== undefined) {
+      const fromStop = stops.find((s) => s.id === input.fromStopId);
+      const toStop = stops.find((s) => s.id === input.toStopId);
+      // A stop id from another ride, or one an edit has since replaced.
+      if (!fromStop || !toStop) {
+        throw new ConflictError("That stop is no longer on this ride. Search again.");
+      }
+      if (fromStop.position >= toStop.position) {
+        throw new ValidationError("The pickup stop must come before the drop stop");
+      }
+      from = fromStop;
+      to = toStop;
     }
 
+    const pair = ride.prices.find((p) => p.fromPosition === from.position && p.toPosition === to.position);
+    if (!pair) {
+      throw new ConflictError("This ride has no price for that stretch");
+    }
+    if (input.expectedPrice !== undefined && !new Prisma.Decimal(input.expectedPrice).equals(pair.price)) {
+      throw new ConflictError("The price for this trip has changed. Search again.");
+    }
+
+    const legCount = stops.length - 1;
+    const confirmed = await tx.booking.findMany({
+      where: { rideId, status: BookingStatus.CONFIRMED },
+      select: { fromPosition: true, toPosition: true, seats: true },
+    });
+    const occupancy = legOccupancy(confirmed, legCount);
+    if (freeSeatsOnStretch(ride.totalSeats, occupancy, from.position, to.position) < input.seats) {
+      throw new ConflictError("Not enough seats available");
+    }
+
+    const price = pair.price.times(input.seats);
     const booking = await tx.booking.create({
       data: {
         rideId,
         riderId,
         status: BookingStatus.CONFIRMED,
-        seats: 1,
-        fromPosition: 0,
-        toPosition: 1,
-        fromLabel: ride.originLabel,
-        toLabel: ride.destLabel,
-        unitPrice: ride.estimatedCost,
-        price: ride.estimatedCost,
+        seats: input.seats,
+        fromPosition: from.position,
+        toPosition: to.position,
+        fromLabel: from.label,
+        toLabel: to.label,
+        unitPrice: pair.price,
+        price,
       },
     });
 
-    // Recompute every confirmed booking's share, including this new one —
-    // the row `tx.booking.create` returned above still holds the
-    // placeholder price, so patch it with the real, recalculated value
-    // before returning.
-    const share = await recalculateShares(tx, rideId, ride.estimatedCost);
-
-    await writeAuditLog(tx, "Booking", booking.id, "CREATED", riderId, { rideId });
-
-    const rider = await tx.user.findUniqueOrThrow({ where: { id: riderId } });
-    await notifyBookingCreated(tx, {
-      ride,
-      driver: ride.driver,
-      rider,
-      costShare: share ?? booking.price,
-      seatsAvailable: ride.seatsAvailable - 1,
+    const after = legOccupancy(
+      [...confirmed, { fromPosition: from.position, toPosition: to.position, seats: input.seats }],
+      legCount,
+    );
+    await tx.ride.update({
+      where: { id: rideId },
+      data: { seatsAvailable: freeSeatsOnFullestLeg(ride.totalSeats, after) },
     });
 
-    return { ...booking, costShare: share ?? booking.price };
+    await writeAuditLog(tx, "Booking", booking.id, "CREATED", riderId, {
+      rideId,
+      fromPosition: from.position,
+      toPosition: to.position,
+      seats: input.seats,
+      price: price.toString(),
+    });
+
+    const rider = await tx.user.findUniqueOrThrow({ where: { id: riderId } });
+    const { driver, stops: _stops, prices: _prices, ...rideRow } = ride;
+    await notifyBookingCreated(tx, {
+      ride: rideRow,
+      driver,
+      rider,
+      costShare: price,
+      seatsAvailable: freeSeatsOnStretch(ride.totalSeats, after, from.position, to.position),
+    });
+
+    return booking;
   });
 }
 
-export function bookSeat(rideId: string, riderId: string) {
+export function bookSeat(rideId: string, riderId: string, input?: CreateBookingInput) {
   return invalidateSearchCacheAfter(
-    bookSeatTransaction(rideId, riderId).catch((err) => {
+    bookSeatTransaction(rideId, riderId, input ?? createBookingSchema.parse(undefined)).catch((err) => {
       // The unique-index loser of a concurrent double-submit. The whole
-      // transaction (including the seat decrement) has already rolled back.
+      // transaction has already rolled back.
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
         throw new ConflictError(ALREADY_BOOKED_MESSAGE);
       }
@@ -122,13 +146,22 @@ export function bookSeat(rideId: string, riderId: string) {
 
 async function cancelBookingTransaction(actorId: string, bookingId: string) {
   return prisma.$transaction(async (tx) => {
-    const booking = await tx.booking.findUnique({
+    // Lock the booking's Ride row first, then touch the Booking — the same
+    // order bookSeat, transitionRide and editRide take, so two transactions
+    // that both touch a Ride and its Bookings can never wait on each other in
+    // opposite orders. The join only finds the ride; `FOR UPDATE OF r` locks
+    // the Ride row alone.
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT r."id" FROM "Ride" r JOIN "Booking" b ON b."rideId" = r."id"
+      WHERE b."id" = ${bookingId} FOR UPDATE OF r`;
+    if (locked.length === 0) {
+      throw new NotFoundError("Booking not found");
+    }
+
+    const booking = await tx.booking.findUniqueOrThrow({
       where: { id: bookingId },
       include: { ride: { include: { driver: true } }, rider: true },
     });
-    if (!booking) {
-      throw new NotFoundError("Booking not found");
-    }
     if (booking.riderId !== actorId && booking.ride.driverId !== actorId) {
       throw new ForbiddenError("Only the rider or the ride's driver can cancel this booking");
     }
@@ -137,29 +170,15 @@ async function cancelBookingTransaction(actorId: string, bookingId: string) {
     if (isCancellationWindowClosed(booking.ride.departureTime)) {
       throw new ConflictError("A booking can't be cancelled on or after the ride's day of departure");
     }
-
-    // Lock the Ride row first, then the Booking row — the same order
-    // bookSeat and transitionRide already take, so two transactions that
-    // both touch a Ride and its Bookings can never wait on each other in
-    // opposite orders (classic deadlock setup). The conditional UPDATE here
-    // re-checks the ride is still SCHEDULED under that row lock: a
-    // CANCELLED/COMPLETED ride can't have a seat "returned" to it, which is
-    // also what stops a rider from cancelling a booking on a ride that's
-    // already been completed. Mirrors the fix applied to bookSeat (commit
-    // fa38549) and transitionRide (commit 4b730db).
-    const rideResult = await tx.ride.updateMany({
-      where: { id: booking.rideId, status: "SCHEDULED" },
-      data: { seatsAvailable: { increment: 1 } },
-    });
-    if (rideResult.count === 0) {
+    // Read under the Ride lock: a CANCELLED/COMPLETED ride can't change state
+    // under us, which is also what stops a rider from cancelling a booking on
+    // a ride that's already been completed.
+    if (booking.ride.status !== "SCHEDULED") {
       throw new ConflictError("Ride is no longer open");
     }
 
-    // Conditional UPDATE, not a plain update: re-checks status under the same
-    // row lock that performs the write, so two concurrent cancels for the
-    // same booking can't both pass an earlier unlocked read and both
-    // increment seatsAvailable. Mirrors the fix applied to bookSeat (see
-    // commit fa38549).
+    // Conditional UPDATE: re-checks status under the row lock that performs
+    // the write, so two concurrent cancels for one booking have one winner.
     const result = await tx.booking.updateMany({
       where: { id: bookingId, status: BookingStatus.CONFIRMED },
       data: { status: BookingStatus.CANCELLED, cancelledAt: new Date() },
@@ -169,7 +188,23 @@ async function cancelBookingTransaction(actorId: string, bookingId: string) {
     }
     const cancelled = await tx.booking.findUniqueOrThrow({ where: { id: bookingId } });
 
-    await recalculateShares(tx, booking.rideId, booking.ride.estimatedCost);
+    // Recompute the display value from the bookings still confirmed: the
+    // cancelled booking's seats come back on its own stretch only.
+    const stopCount = await tx.rideStop.count({ where: { rideId: booking.rideId } });
+    const confirmed = await tx.booking.findMany({
+      where: { rideId: booking.rideId, status: BookingStatus.CONFIRMED },
+      select: { fromPosition: true, toPosition: true, seats: true },
+    });
+    await tx.ride.update({
+      where: { id: booking.rideId },
+      data: {
+        seatsAvailable: freeSeatsOnFullestLeg(
+          booking.ride.totalSeats,
+          legOccupancy(confirmed, Math.max(1, stopCount - 1)),
+        ),
+      },
+    });
+
     await writeAuditLog(tx, "Booking", bookingId, "CANCELLED", actorId, { rideId: booking.rideId });
 
     await notifyBookingCancelled(tx, {

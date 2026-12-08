@@ -1,9 +1,10 @@
 import type { Request, Response } from "express";
 import type { PageQuery } from "../../lib/pagination";
+import type { CreateBookingInput } from "./bookings.schemas";
 import * as bookingsService from "./bookings.service";
 
 export async function createBookingHandler(req: Request, res: Response) {
-  const booking = await bookingsService.bookSeat(req.params.id, req.user!.sub);
+  const booking = await bookingsService.bookSeat(req.params.id, req.user!.sub, req.body as CreateBookingInput);
   res.status(201).json(booking);
 }
 
