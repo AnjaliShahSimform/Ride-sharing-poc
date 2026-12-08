@@ -24,6 +24,12 @@ const scheduledRide = {
   status: "SCHEDULED",
   totalSeats: 3,
   seatsAvailable: 3,
+  stops: [
+    { id: "s0", position: 0, label: "Ahmedabad", lat: 23, lng: 72 },
+    { id: "s1", position: 1, label: "Vadodara", lat: 22, lng: 73 },
+    { id: "s2", position: 2, label: "Surat", lat: 21, lng: 72 },
+    { id: "s3", position: 3, label: "Mumbai", lat: 19, lng: 72 },
+  ],
 };
 
 const cancelledRide = { ...scheduledRide, id: "ride-2", status: "CANCELLED" };
@@ -52,6 +58,50 @@ describe("MyRidesPage", () => {
     renderPage();
 
     expect(await screen.findByText(/Ahmedabad/)).toBeInTheDocument();
+  });
+
+  it("shows the ride's stop list", async () => {
+    mockApi(() => envelope([scheduledRide]));
+
+    renderPage();
+
+    expect(await screen.findByText("Ahmedabad → Vadodara → Surat → Mumbai")).toBeInTheDocument();
+  });
+
+  it("falls back to origin → destination when the ride has no stops", async () => {
+    mockApi(() => envelope([{ ...scheduledRide, stops: undefined }]));
+
+    renderPage();
+
+    expect(await screen.findByText("Ahmedabad → Mumbai")).toBeInTheDocument();
+  });
+
+  it("shows each rider's stretch, seats and price instead of a cost share", async () => {
+    vi.spyOn(api, "apiFetch").mockImplementation((async (url: string) => {
+      if (url.startsWith("/api/rides/mine")) return envelope([scheduledRide]);
+      if (url === "/api/rides/ride-1/bookings")
+        return [
+          {
+            id: "b1",
+            status: "CONFIRMED",
+            seats: 2,
+            unitPrice: "380.50",
+            price: "761.00",
+            fromLabel: "Ahmedabad",
+            toLabel: "Surat",
+            createdAt: "2026-12-01T06:00:00.000Z",
+            cancelledAt: null,
+            riderName: "Rita Rider",
+            riderContact: { name: "Rita Rider", phone: "+919999999999" },
+          },
+        ];
+      throw new Error(`unexpected request: ${url}`);
+    }) as never);
+
+    renderPage();
+
+    const row = await screen.findByText(/Rita Rider · \+919999999999/);
+    expect(row).toHaveTextContent("Ahmedabad → Surat · 2 seats · ₹761");
   });
 
   it("shows an explicit empty state when there are no rides", async () => {

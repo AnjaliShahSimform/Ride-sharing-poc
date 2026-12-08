@@ -1,11 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "../../lib/api";
+import { formatPrice } from "../../lib/fare";
 import { ListError, ListLoading } from "./ListMessages";
 
 interface AdminRideBooking {
   id: string;
   status: "CONFIRMED" | "CANCELLED";
-  costShare: string;
+  seats: number;
+  unitPrice: string;
+  price: string;
+  fromLabel: string;
+  toLabel: string;
   createdAt: string;
   cancelledAt: string | null;
   rider: { id: string; name: string; email: string; phone: string };
@@ -39,8 +44,10 @@ export function RideBookingsPanel({ rideId }: { rideId: string }) {
           <th className="px-3 py-2 font-medium">Rider</th>
           <th className="px-3 py-2 font-medium">Email</th>
           <th className="px-3 py-2 font-medium">Phone</th>
+          <th className="px-3 py-2 font-medium">Stretch</th>
+          <th className="px-3 py-2 font-medium">Seats</th>
+          <th className="px-3 py-2 font-medium">Price</th>
           <th className="px-3 py-2 font-medium">Status</th>
-          <th className="px-3 py-2 font-medium">Fare share</th>
           <th className="px-3 py-2 font-medium">Booked</th>
           <th className="px-3 py-2 font-medium">Cancelled</th>
         </tr>
@@ -51,12 +58,16 @@ export function RideBookingsPanel({ rideId }: { rideId: string }) {
             <td className="px-3 py-2 font-medium text-gray-900">{b.rider.name}</td>
             <td className="px-3 py-2 text-gray-600">{b.rider.email}</td>
             <td className="px-3 py-2 text-gray-600">{b.rider.phone}</td>
+            <td className="px-3 py-2 text-gray-600">
+              {b.fromLabel} → {b.toLabel}
+            </td>
+            <td className="px-3 py-2 text-gray-600">{b.seats}</td>
+            <td className="px-3 py-2 text-gray-600">{formatPrice(b.price)}</td>
             <td className="px-3 py-2">
               <span className={`rounded-full px-2 py-0.5 font-medium ${statusBadgeClass[b.status]}`}>
                 {statusLabel[b.status]}
               </span>
             </td>
-            <td className="px-3 py-2 text-gray-600">₹{Number(b.costShare).toFixed(2)}</td>
             <td className="px-3 py-2 text-gray-500">{new Date(b.createdAt).toLocaleString()}</td>
             <td className="px-3 py-2 text-gray-500">
               {b.cancelledAt ? new Date(b.cancelledAt).toLocaleString() : "—"}

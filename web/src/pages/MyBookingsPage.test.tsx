@@ -20,7 +20,11 @@ const booking = {
   id: "booking-1",
   rideId: "ride-1",
   status: "CONFIRMED",
-  costShare: "400.00",
+  seats: 2,
+  unitPrice: "380.50",
+  price: "761.00",
+  fromLabel: "Ahmedabad",
+  toLabel: "Surat",
   createdAt: "2026-12-01T06:00:00.000Z",
   ride: {
     originLabel: "Ahmedabad",
@@ -51,8 +55,18 @@ describe("MyBookingsPage", () => {
 
     renderPage();
 
-    expect(await screen.findByText(/Ahmedabad/)).toBeInTheDocument();
+    expect(await screen.findByText("Ahmedabad → Mumbai")).toBeInTheDocument();
     expect(apiFetchMock).toHaveBeenCalledWith("/api/bookings/mine?page=1&pageSize=20");
+  });
+
+  it("shows the booked stretch, seats and total price", async () => {
+    mockApi(() => envelope([booking, { ...booking, id: "booking-2", seats: 1, price: "400.00" }]));
+
+    renderPage();
+
+    expect(await screen.findByText("Ahmedabad → Surat · 2 seats · ₹761")).toBeInTheDocument();
+    expect(screen.getByText("Ahmedabad → Surat · 1 seat · ₹400")).toBeInTheDocument();
+    expect(screen.queryByText(/your share/i)).not.toBeInTheDocument();
   });
 
   it("shows an explicit empty state", async () => {

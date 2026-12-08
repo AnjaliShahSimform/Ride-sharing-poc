@@ -30,27 +30,21 @@ export function formatRupees(amount: number): string {
   return `₹${amount.toLocaleString("en-IN")}`;
 }
 
-// Whole rupees stay whole; anything else shows its paise (₹337.50, ₹116.67).
-function formatShare(amount: number): string {
-  return `₹${amount.toLocaleString("en-IN", {
-    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+// Money as shown to people: whole rupees without decimals ("₹760"), anything
+// else with two ("₹380.50"). Takes the API's decimal strings or numbers. Display
+// only: the server computes every amount that is actually charged.
+export function formatPrice(amount: number | string): string {
+  const value = Math.round(Number(amount) * 100) / 100;
+  if (Number.isNaN(value)) {
+    return "";
+  }
+  return `₹${value.toLocaleString("en-IN", {
+    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
-// What a rider sees on a search result. `estimatedCost` is the whole car's cost,
-// split equally among the riders who confirm — so the first rider pays all of
-// it and the share falls as the car fills. Display only: the amount actually
-// charged comes from the server (Booking.costShare). Mirrors the server's
-// split, rounded to 2 places.
-export function fareLabel(totalCost: string, totalSeats: number): string {
-  const total = Number(totalCost);
-  if (Number.isNaN(total)) {
-    return "";
-  }
-  if (totalSeats <= 1) {
-    return `${formatShare(total)} for the car`;
-  }
-  const eachWhenFull = Math.round((total / totalSeats) * 100) / 100;
-  return `${formatShare(total)} for the car, shared by riders · ${formatShare(eachWhenFull)} each if all ${totalSeats} seats fill`;
+// "1 seat", "2 seats".
+export function seatsText(count: number): string {
+  return `${count} ${count === 1 ? "seat" : "seats"}`;
 }

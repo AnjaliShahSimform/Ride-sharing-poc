@@ -3,13 +3,18 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Pagination } from "../components/admin/Pagination";
 import { useClampPage, useListParams, type Paged } from "../hooks/useListParams";
 import { apiFetch, ApiError } from "../lib/api";
+import { formatPrice, seatsText } from "../lib/fare";
 import { formatVehicle, type VehicleSummary } from "../lib/vehicleTypes";
 
 interface MyBooking {
   id: string;
   rideId: string;
   status: "CONFIRMED" | "CANCELLED";
-  costShare: string;
+  seats: number;
+  unitPrice: string;
+  price: string;
+  fromLabel: string;
+  toLabel: string;
   createdAt: string;
   ride: {
     originLabel: string;
@@ -76,9 +81,10 @@ export function MyBookingsPage() {
                 {booking.status}
               </span>
             </div>
-            <p className="mt-1 text-sm text-gray-500">
-              {new Date(booking.ride.departureTime).toLocaleString()} · your share: ₹{booking.costShare}
+            <p className="mt-1 text-sm text-gray-700">
+              {booking.fromLabel} → {booking.toLabel} · {seatsText(booking.seats)} · {formatPrice(booking.price)}
             </p>
+            <p className="mt-1 text-sm text-gray-500">{new Date(booking.ride.departureTime).toLocaleString()}</p>
             {booking.driverContact && (
               <p className="mt-1 text-sm text-gray-500">
                 Driver: {booking.driverContact.name} · {booking.driverContact.phone}

@@ -3,7 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, ApiError } from "../lib/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { LocationPicker, type LocationValue } from "../components/LocationPicker";
-import { fareLabel } from "../lib/fare";
+import { formatPrice, seatsText } from "../lib/fare";
+
+interface RideStop {
+  id: string;
+  position: number;
+  label: string;
+}
 
 interface RideResult {
   id: string;
@@ -12,7 +18,15 @@ interface RideResult {
   departureTime: string;
   totalSeats: number;
   seatsAvailable: number;
+  // Full-trip price per seat; the card shows the matched stretch's unitPrice.
   estimatedCost: string;
+  stops: RideStop[];
+  // The stops the rider's pickup and drop matched, the per-seat price of that
+  // stretch and how many seats are free on it.
+  fromStop: RideStop;
+  toStop: RideStop;
+  unitPrice: string;
+  seatsFree: number;
   // Straight-line distances from the searched pickup / drop, added by the
   // backend search; optional so an older cached response still renders.
   pickupDistanceKm?: number;
@@ -33,6 +47,15 @@ interface SubmittedParams {
 const MIN_SEATS = 1;
 const MAX_SEATS = 8;
 
+// The ride's stops strictly between the matched pickup and drop, as "A, B"
+// ("" when there are none).
+function viaStops(ride: RideResult): string {
+  return ride.stops
+    .filter((stop) => stop.position > ride.fromStop.position && stop.position < ride.toStop.position)
+    .map((stop) => stop.label)
+    .join(", ");
+}
+
 const emptyLocation: LocationValue = { label: "", lat: "", lng: "" };
 
 export function SearchRidesPage() {
@@ -50,19 +73,26 @@ export function SearchRidesPage() {
   const [bookSuccess, setBookSuccess] = useState<string | null>(null);
   const [bookingInProgress, setBookingInProgress] = useState<string | null>(null);
 
-  async function handleBook(rideId: string) {
+  async function handleBook(ride: RideResult) {
     if (bookingInProgress) {
       return;
     }
     setBookError(null);
     setBookSuccess(null);
-    setBookingInProgress(rideId);
+    setBookingInProgress(ride.id);
     try {
-      const booking = await apiFetch<{ costShare: string }>(`/api/rides/${rideId}/bookings`, { method: "POST" });
+      // expectedPrice is the per-seat price the rider saw; the server rejects
+      // the booking with a 409 if it changed, and computes the total itself.
+      const booking = await apiFetch<{ seats: number; price: string }>(`/api/rides/${ride.id}/bookings`, {
+        method: "POST",
+        body: { seats, fromStopId: ride.fromStop.id, toStopId: ride.toStop.id, expectedPrice: ride.unitPrice },
+      });
       await queryClient.invalidateQueries({ queryKey: ["rides", "search"] });
-      setBookSuccess(`Booked! Your share: ₹${booking.costShare}`);
+      setBookSuccess(`Booked! ${seatsText(booking.seats)} · ${formatPrice(booking.price)} total`);
     } catch (err) {
       setBookError(err instanceof ApiError ? err.message : "Something went wrong");
+      // A 409 means the results are stale (price, seats or route changed).
+      await queryClient.invalidateQueries({ queryKey: ["rides", "search"] });
     } finally {
       setBookingInProgress(null);
     }
@@ -202,13 +232,16 @@ export function SearchRidesPage() {
               {data.map((ride) => (
                 <li key={ride.id} className="flex items-center justify-between gap-3 rounded-xl bg-white p-4 shadow-sm">
                   <div className="min-w-0">
-                    <p className="font-medium text-gray-900">
-                      {ride.originLabel} → {ride.destLabel}
+                    <p className="text-gray-900">
+                      <span className="font-medium">
+                        {ride.fromStop.label} → {ride.toStop.label}
+                      </span>{" "}
+                      · {formatPrice(ride.unitPrice)} per seat · {seatsText(ride.seatsFree)} left
                     </p>
+                    {viaStops(ride) && <p className="mt-0.5 text-sm text-gray-500">via {viaStops(ride)}</p>}
                     <p className="mt-1 text-sm text-gray-500">
-                      {new Date(ride.departureTime).toLocaleString()} · {ride.seatsAvailable}/{ride.totalSeats} seats
+                      Departs {ride.originLabel} at {new Date(ride.departureTime).toLocaleString()}
                     </p>
-                    <p className="mt-0.5 text-sm text-gray-700">{fareLabel(ride.estimatedCost, ride.totalSeats)}</p>
                     {typeof ride.pickupDistanceKm === "number" && typeof ride.dropDistanceKm === "number" && (
                       <p className="mt-0.5 text-xs text-gray-500">
                         {ride.pickupDistanceKm} km from your pickup · {ride.dropDistanceKm} km from your drop
@@ -217,11 +250,13 @@ export function SearchRidesPage() {
                   </div>
                   {isRider && (
                     <button
-                      onClick={() => handleBook(ride.id)}
+                      onClick={() => handleBook(ride)}
                       disabled={bookingInProgress === ride.id}
                       className="shrink-0 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
                     >
-                      {bookingInProgress === ride.id ? "Booking..." : "Book"}
+                      {bookingInProgress === ride.id
+                        ? "Booking..."
+                        : `Book ${seatsText(seats)} · ${formatPrice(Number(ride.unitPrice) * seats)}`}
                     </button>
                   )}
                 </li>

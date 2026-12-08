@@ -6,6 +6,7 @@ import { DateRangeFilter, FilterBar, SearchFilter, SelectFilter } from "../../co
 import { EmptyRow, ListError, ListLoading } from "../../components/admin/ListMessages";
 import { Pagination } from "../../components/admin/Pagination";
 import { RideBookingsPanel } from "../../components/admin/RideBookingsPanel";
+import { formatPrice } from "../../lib/fare";
 import type { VehicleSummary } from "../../lib/vehicleTypes";
 
 interface AdminRide {
@@ -87,7 +88,7 @@ export function AdminRidesPage() {
               <th className="px-4 py-3">Vehicle</th>
               <th className="px-4 py-3">Departure</th>
               <th className="px-4 py-3">Seats</th>
-              <th className="px-4 py-3">Cost</th>
+              <th className="px-4 py-3">Full-trip price per seat</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3">Riders</th>
             </tr>
@@ -119,7 +120,7 @@ export function AdminRidesPage() {
                     <td className="px-4 py-3 text-gray-600">
                       {ride.seatsAvailable}/{ride.totalSeats}
                     </td>
-                    <td className="px-4 py-3 text-gray-600">₹{ride.estimatedCost}</td>
+                    <td className="px-4 py-3 text-gray-600">{formatPrice(ride.estimatedCost)}</td>
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass[ride.status]}`}>
                         {ride.status}

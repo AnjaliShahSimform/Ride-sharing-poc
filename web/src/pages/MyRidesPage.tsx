@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, ApiError } from "../lib/api";
+import { formatPrice, seatsText } from "../lib/fare";
 import { Pagination } from "../components/admin/Pagination";
 import { EditRideForm } from "../components/EditRideForm";
 import { useClampPage, useListParams, type Paged } from "../hooks/useListParams";
@@ -28,7 +29,11 @@ interface MyRide {
 interface RideBooking {
   id: string;
   status: "CONFIRMED" | "CANCELLED";
-  costShare: string;
+  seats: number;
+  unitPrice: string;
+  price: string;
+  fromLabel: string;
+  toLabel: string;
   createdAt: string;
   cancelledAt: string | null;
   riderName: string;
@@ -86,7 +91,9 @@ export function MyRidesPage() {
           <li key={ride.id} className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
               <p className="font-medium text-gray-900">
-                {ride.originLabel} → {ride.destLabel}
+                {ride.stops && ride.stops.length > 0
+                  ? ride.stops.map((stop) => stop.label).join(" → ")
+                  : `${ride.originLabel} → ${ride.destLabel}`}
               </p>
               <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass[ride.status]}`}>
                 {ride.status}
@@ -157,14 +164,14 @@ function formatWhen(iso: string) {
   return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-// Confirmed: full contact + share + when it was booked. Cancelled: name and
+// Confirmed: full contact + stretch, seats and price + when it was booked. Cancelled: name and
 // cancel time only (the API never sends a cancelled booking's phone).
 function bookingLabel(b: RideBooking) {
   if (b.status === "CONFIRMED" && b.riderContact) {
-    return `${b.riderContact.name} · ${b.riderContact.phone} · ₹${b.costShare} · ${formatWhen(b.createdAt)}`;
+    return `${b.riderContact.name} · ${b.riderContact.phone} · ${b.fromLabel} → ${b.toLabel} · ${seatsText(b.seats)} · ${formatPrice(b.price)} · ${formatWhen(b.createdAt)}`;
   }
   const when = b.cancelledAt ? formatWhen(b.cancelledAt) : "";
-  return [b.riderName, when].filter(Boolean).join(" · ") || "Rider unknown";
+  return [b.riderName, `${b.fromLabel} → ${b.toLabel}`, when].filter(Boolean).join(" · ") || "Rider unknown";
 }
 
 function RideBookings({ rideId, status }: { rideId: string; status: MyRide["status"] }) {
