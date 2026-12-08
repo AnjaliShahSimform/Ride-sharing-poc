@@ -84,6 +84,13 @@ describe("POST /api/rides — stopover and price validation", () => {
     expect(res.body.details.estimatedCost).toBeDefined();
   });
 
+  it("rejects an unparseable estimatedCost on a stopover ride with a 400, not a 500", async () => {
+    const driver = await signupDriver();
+    const res = await postRide(driver, { ...stopoverRide, estimatedCost: "abc" });
+    expect(res.status).toBe(400);
+    expect(res.body.details.estimatedCost).toBeDefined();
+  });
+
   it("rejects more than 3 stopovers", async () => {
     const driver = await signupDriver();
     const res = await postRide(driver, { ...stopoverRide, stopovers: [VADODARA, SURAT, NASHIK, VADODARA] });

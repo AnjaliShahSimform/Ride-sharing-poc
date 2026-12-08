@@ -3,7 +3,7 @@ import { z } from "zod";
 import { env } from "../../config/env";
 import { distanceKm, fareRange, formatRupees } from "../../lib/fare";
 import { isWithinIndia } from "../../lib/indiaBounds";
-import { checkPrices, type PairPrice, type StopPoint } from "../../lib/routePricing";
+import { checkPrices, PRICE_FORMAT, type PairPrice, type StopPoint } from "../../lib/routePricing";
 
 type Coordinates = { originLat: number; originLng: number; destLat: number; destLng: number };
 
@@ -92,7 +92,7 @@ const rideFields = z.object({
   // client-sent value must agree.
   estimatedCost: z
     .string()
-    .regex(/^\d+(\.\d{1,2})?$/, "estimatedCost must be a decimal with up to 2 places")
+    .regex(PRICE_FORMAT, "estimatedCost must be a decimal with up to 2 places")
     .refine((v) => Number(v) > 0, "estimatedCost must be positive")
     .optional(),
   // The intermediate stops only, in driving order; origin and destination are
@@ -155,7 +155,15 @@ function requirePrices(value: RideFields, ctx: z.RefinementCtx) {
   }
   const last = value.stopovers.length + 1;
   const whole = value.prices.find((p) => p.fromPosition === 0 && p.toPosition === last);
-  if (value.estimatedCost !== undefined && whole !== undefined && /^\d+(\.\d{1,2})?$/.test(whole.price)) {
+  // Zod still runs this refinement when estimatedCost only failed its own regex
+  // (the value stays in place), so guard before building a Decimal; the field
+  // check has already reported the format error.
+  if (
+    value.estimatedCost !== undefined &&
+    PRICE_FORMAT.test(value.estimatedCost) &&
+    whole !== undefined &&
+    PRICE_FORMAT.test(whole.price)
+  ) {
     if (!new Prisma.Decimal(value.estimatedCost).equals(new Prisma.Decimal(whole.price))) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

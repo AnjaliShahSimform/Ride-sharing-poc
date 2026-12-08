@@ -22,7 +22,8 @@ export interface PriceIssue {
   pair?: [number, number];
 }
 
-const PRICE_FORMAT = /^\d+(\.\d{1,2})?$/;
+// The one format for a price or fare string: digits, up to 2 decimal places.
+export const PRICE_FORMAT = /^\d+(\.\d{1,2})?$/;
 
 // Every i<j pair of `stopCount` stops, ordered by from then to.
 export function allPairs(stopCount: number): Array<[number, number]> {
