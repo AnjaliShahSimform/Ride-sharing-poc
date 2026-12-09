@@ -5,10 +5,16 @@ import "./lib/sms";
 import { prisma } from "./lib/prisma";
 import { closeRedis } from "./lib/redis";
 import { startBackgroundJobs, stopBackgroundJobs } from "./background";
+import { startInboxSubscriber, stopInboxSubscriber } from "./modules/inbox/bus";
+import { closeAllConnections } from "./modules/inbox/hub";
 
 const server = app.listen(env.PORT, () => {
   logger.info(`Server listening on port ${env.PORT}`);
 });
+
+// Web process only, not in startBackgroundJobs: the separate worker has no SSE streams
+// and only publishes. Never throws and never blocks boot.
+startInboxSubscriber().catch((err) => logger.error({ err }, "Failed to start the inbox subscriber"));
 
 if (!env.REQUIRE_APPROVED_VEHICLE) {
   logger.warn("REQUIRE_APPROVED_VEHICLE=false: rides can be posted without an approved vehicle");
@@ -32,6 +38,12 @@ if (env.RUN_WORKER_IN_PROCESS) {
 
 async function shutdown(signal: string) {
   logger.info(`Received ${signal}, shutting down gracefully`);
+  // server.close() only calls back once every response has ended, and an SSE stream
+  // never ends by itself: end them first or a SIGTERM hangs until the platform kills us.
+  // Streams are closed right before server.close (after the awaited unsubscribe) so none
+  // can register in between.
+  await stopInboxSubscriber();
+  closeAllConnections();
   server.close(async () => {
     if (env.RUN_WORKER_IN_PROCESS) {
       await stopBackgroundJobs();

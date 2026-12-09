@@ -3,6 +3,7 @@ import { env } from "../../config/env";
 import { NotFoundError } from "../../lib/AppError";
 import { pageArgs, type PageQuery, type Paged } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
+import { collectForPublish } from "./publishAfterCommit";
 import type { NewNotification, NotificationItem, NotificationType } from "./types";
 
 export function toItem(row: Notification): NotificationItem {
@@ -19,13 +20,15 @@ export function toItem(row: Notification): NotificationItem {
 
 // Called inside the transaction of the change that caused the notification, so
 // it exists iff the change committed (same rule as writeAuditLog/enqueueEmail).
+// Inside publishAfterCommit the new item is also pushed live once `work` resolves.
 export async function addNotification(
   tx: Prisma.TransactionClient,
   userId: string,
   input: NewNotification,
 ): Promise<void> {
   if (!env.IN_APP_NOTIFICATIONS_ENABLED) return;
-  await tx.notification.create({ data: { userId, ...input } });
+  const row = await tx.notification.create({ data: { userId, ...input } });
+  collectForPublish(userId, toItem(row));
 }
 
 export async function listNotifications(userId: string, query: PageQuery): Promise<Paged<NotificationItem>> {

@@ -1,8 +1,11 @@
 import request from "supertest";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../src/app";
 import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
+import { addConnection, closeAllConnections } from "../../src/modules/inbox/hub";
+import { addNotification } from "../../src/modules/inbox/inbox.service";
+import { publishAfterCommit } from "../../src/modules/inbox/publishAfterCommit";
 import { resetDb } from "./testDb";
 
 beforeEach(resetDb);
@@ -171,5 +174,84 @@ describe("auth", () => {
     const post1 = await request(app).post(`/api/notifications/${id}/read`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
     const post2 = await request(app).post("/api/notifications/read-all").set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
     expect([get1.status, get2.status, post1.status, post2.status]).toEqual([401, 401, 401, 401]);
+  });
+});
+
+describe("publishAfterCommit", () => {
+  async function makeUser(email: string) {
+    return prisma.user.create({
+      data: { name: "Live User", email, phone: "+919999999999", passwordHash: "x", roles: ["RIDER"] },
+    });
+  }
+  const input = { type: "RIDE_COMPLETED" as const, title: "Done", body: "Ride completed", link: "/bookings/mine" };
+
+  afterEach(() => {
+    closeAllConnections();
+  });
+
+  // Also proves the collector survives a Prisma interactive transaction.
+  it("publishAfterCommit publishes after the work resolves", async () => {
+    const user = await makeUser("live@example.com");
+    const conn = { send: vi.fn(), close: vi.fn() };
+    addConnection(user.id, conn);
+
+    const result = await publishAfterCommit(() =>
+      prisma.$transaction(async (tx) => {
+        await addNotification(tx, user.id, input);
+        // Not before commit.
+        expect(conn.send).not.toHaveBeenCalled();
+        return "done";
+      }),
+    );
+
+    expect(result).toBe("done");
+    expect(conn.send).toHaveBeenCalledTimes(1);
+    const row = await prisma.notification.findFirstOrThrow({ where: { userId: user.id } });
+    expect(conn.send.mock.calls[0][0]).toMatchObject({ event: "notification", id: row.id });
+    expect(JSON.parse(conn.send.mock.calls[0][0].data)).toMatchObject({ id: row.id, title: "Done", readAt: null });
+  });
+
+  it("publishes nothing when the work rejects", async () => {
+    const user = await makeUser("rollback@example.com");
+    const conn = { send: vi.fn(), close: vi.fn() };
+    addConnection(user.id, conn);
+
+    await expect(
+      publishAfterCommit(() =>
+        prisma.$transaction(async (tx) => {
+          await addNotification(tx, user.id, input);
+          throw new Error("boom");
+        }),
+      ),
+    ).rejects.toThrow("boom");
+
+    expect(conn.send).not.toHaveBeenCalled();
+    expect(await prisma.notification.count({ where: { userId: user.id } })).toBe(0);
+  });
+
+  it("nested calls share the outermost collector", async () => {
+    const user = await makeUser("nested@example.com");
+    const conn = { send: vi.fn(), close: vi.fn() };
+    addConnection(user.id, conn);
+
+    await publishAfterCommit(async () => {
+      await publishAfterCommit(() => prisma.$transaction((tx) => addNotification(tx, user.id, input)));
+      // The inner call's work resolved, but the outer one has not yet.
+      expect(conn.send).not.toHaveBeenCalled();
+      await prisma.$transaction((tx) => addNotification(tx, user.id, input));
+    });
+
+    expect(conn.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("addNotification outside publishAfterCommit writes its row and publishes nothing", async () => {
+    const user = await makeUser("outside@example.com");
+    const conn = { send: vi.fn(), close: vi.fn() };
+    addConnection(user.id, conn);
+
+    await prisma.$transaction((tx) => addNotification(tx, user.id, input));
+
+    expect(conn.send).not.toHaveBeenCalled();
+    expect(await prisma.notification.count({ where: { userId: user.id } })).toBe(1);
   });
 });
