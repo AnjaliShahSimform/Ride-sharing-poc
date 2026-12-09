@@ -97,12 +97,12 @@ function rideLine(ride: RideSummary): string {
   return `${stretch}, ${time}`;
 }
 
-function seatsText(seats: number): string {
+export function seatsText(seats: number): string {
   return `${seats} ${seats === 1 ? "seat" : "seats"}`;
 }
 
 // Whole rupees stay bare ("₹760"); anything with paise gets two decimals.
-function rupees(amount: string): string {
+export function rupees(amount: string): string {
   const n = Number(amount);
   return `₹${Number.isInteger(n) ? n : n.toFixed(2)}`;
 }

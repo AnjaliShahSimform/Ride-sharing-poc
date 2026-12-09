@@ -1,10 +1,15 @@
 import type { Prisma, Ride, User, Vehicle } from "@prisma/client";
 import { enqueueEmail } from "../../lib/outbox";
-import type { RideSummary } from "./templates";
+import { addNotification } from "../inbox/inbox.service";
+import { type RideSummary, rupees, seatsText } from "./templates";
 
-// The only place that decides WHO gets WHICH email. Each function runs inside
-// the caller's transaction (it only writes OutboxEvent rows via enqueueEmail),
-// so the service's change and its emails commit or roll back together.
+// The only place that decides WHO gets WHICH email and in-app notification. Each
+// function runs inside the caller's transaction (it only writes OutboxEvent rows
+// via enqueueEmail and Notification rows via addNotification), so the service's
+// change, its emails and its notifications commit or roll back together. The
+// in-app rows do not depend on NOTIFICATIONS_ENABLED (the email switch).
+// Notification text never carries a phone number: the linked page shows contact
+// details to those entitled to them.
 // Contact details (name/phone) go only to the other party of a CONFIRMED
 // booking, and every email goes only to that user's own address.
 
@@ -21,6 +26,15 @@ function stretchSummary(
     // The car leaves the ride's origin at departureTime, whatever stretch this is.
     departsFrom: ride.originLabel,
   };
+}
+
+// "2 seats from A to B": the booked stretch, worded as in the emails.
+function seatsOnStretch(seats: number, stretch: { fromLabel: string; toLabel: string }): string {
+  return `${seatsText(seats)} from ${stretch.fromLabel} to ${stretch.toLabel}`;
+}
+
+function fromTo(stretch: { fromLabel: string; toLabel: string }): string {
+  return `from ${stretch.fromLabel} to ${stretch.toLabel}`;
 }
 
 export async function notifyBookingCreated(
@@ -52,6 +66,18 @@ export async function notifyBookingCreated(
     seatsLeft: args.seatsLeft,
     ride: summary,
   });
+  await addNotification(tx, rider.id, {
+    type: "BOOKING_CONFIRMED",
+    title: "Booking confirmed",
+    body: `${seatsOnStretch(booking.seats, booking)} for ${rupees(booking.price.toString())}.`,
+    link: "/bookings/mine",
+  });
+  await addNotification(tx, driver.id, {
+    type: "BOOKING_RECEIVED",
+    title: "New booking",
+    body: `${rider.name} booked ${seatsOnStretch(booking.seats, booking)}.`,
+    link: "/rides/mine",
+  });
 }
 
 // Tells whichever party did NOT cancel.
@@ -74,6 +100,12 @@ export async function notifyBookingCancelled(
     cancelledBy,
     ride: stretchSummary(ride, segment),
   });
+  await addNotification(tx, recipient.id, {
+    type: "BOOKING_CANCELLED",
+    title: "Booking cancelled",
+    body: `${other.name} cancelled the booking ${fromTo(segment)}.`,
+    link: recipient === driver ? "/rides/mine" : "/bookings/mine",
+  });
 }
 
 export async function notifyRideTransition(
@@ -89,6 +121,23 @@ export async function notifyRideTransition(
       driverName: args.driver.name,
       ride: stretchSummary(args.ride, booking),
     });
+    await addNotification(
+      tx,
+      booking.rider.id,
+      args.template === "RIDE_CANCELLED"
+        ? {
+            type: "RIDE_CANCELLED",
+            title: "Ride cancelled",
+            body: `${args.driver.name} cancelled the ride ${fromTo(booking)}.`,
+            link: "/bookings/mine",
+          }
+        : {
+            type: "RIDE_COMPLETED",
+            title: "Ride completed",
+            body: `Your ride ${fromTo(booking)} is complete.`,
+            link: "/bookings/mine",
+          },
+    );
   }
 }
 
@@ -98,10 +147,18 @@ export async function notifyVehicleReviewed(
   args: { vehicle: Vehicle; owner: User; decision: "APPROVED" | "REJECTED"; note?: string },
 ) {
   const { vehicle, owner, decision, note } = args;
+  const description = `${vehicle.colour} ${vehicle.make} ${vehicle.model} (${vehicle.plateNumber})`;
   await enqueueEmail(tx, "VEHICLE_REVIEWED", owner.email, {
     ownerName: owner.name,
-    vehicle: `${vehicle.colour} ${vehicle.make} ${vehicle.model} (${vehicle.plateNumber})`,
+    vehicle: description,
     decision,
     note,
+  });
+  const approved = decision === "APPROVED";
+  await addNotification(tx, owner.id, {
+    type: "VEHICLE_REVIEWED",
+    title: approved ? "Vehicle approved" : "Vehicle rejected",
+    body: approved ? `${description} was approved.` : `${description} was rejected${note ? `: ${note}` : "."}`,
+    link: "/vehicles/mine",
   });
 }

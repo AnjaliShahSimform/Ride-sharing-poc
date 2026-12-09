@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { logger } from "../../lib/logger";
 import { publishNotification } from "./bus";
 import type { NotificationItem } from "./types";
 
@@ -28,8 +29,10 @@ const storage = new AsyncLocalStorage<Collector>();
 
 export async function publishAfterCommit<T>(work: () => Promise<T>): Promise<T> {
   // Nested call: the outermost call owns publishing, so an inner success is not
-  // announced if the outer work later fails.
-  if (storage.getStore()) return work();
+  // announced if the outer work later fails. A finished collector (inherited by work
+  // that outlived its publishAfterCommit) does not count: this call then owns its own.
+  const store = storage.getStore();
+  if (store && !store.done) return work();
 
   const collector: Collector = { items: [], done: false };
   let result: T;
@@ -38,8 +41,14 @@ export async function publishAfterCommit<T>(work: () => Promise<T>): Promise<T> 
   } finally {
     collector.done = true;
   }
+  // Not awaited: the change has committed, and a stalled Redis must never delay the
+  // response. Started in order; local delivery happens synchronously inside each call.
   for (const { userId, item } of collector.items) {
-    await publishNotification(userId, item); // never throws
+    publishNotification(userId, item).catch((err: unknown) => {
+      // publishNotification never throws; this only keeps a bug from becoming an
+      // unhandled rejection.
+      logger.warn({ err }, "Publishing a live notification failed");
+    });
   }
   return result;
 }

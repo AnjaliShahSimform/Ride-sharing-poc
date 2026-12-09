@@ -5,6 +5,7 @@ import { type PageQuery, pageArgs } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCacheAfter } from "../../lib/searchCache";
+import { publishAfterCommit } from "../inbox/publishAfterCommit";
 import { notifyBookingCancelled, notifyBookingCreated } from "../notifications/notify";
 import { routeInclude } from "../rides/rideRoute";
 import { type CreateBookingInput, createBookingSchema } from "./bookings.schemas";
@@ -131,9 +132,13 @@ async function bookSeatTransaction(rideId: string, riderId: string, input: Creat
   });
 }
 
+// publishAfterCommit pushes the new notifications live once the transaction has
+// committed (nothing on rollback); the search cache is invalidated after that too.
 export function bookSeat(rideId: string, riderId: string, input?: CreateBookingInput) {
   return invalidateSearchCacheAfter(
-    bookSeatTransaction(rideId, riderId, input ?? createBookingSchema.parse(undefined)).catch((err) => {
+    publishAfterCommit(() =>
+      bookSeatTransaction(rideId, riderId, input ?? createBookingSchema.parse(undefined)),
+    ).catch((err) => {
       // The unique-index loser of a concurrent double-submit. The whole
       // transaction has already rolled back.
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
@@ -220,7 +225,7 @@ async function cancelBookingTransaction(actorId: string, bookingId: string) {
 }
 
 export function cancelBooking(actorId: string, bookingId: string) {
-  return invalidateSearchCacheAfter(cancelBookingTransaction(actorId, bookingId));
+  return invalidateSearchCacheAfter(publishAfterCommit(() => cancelBookingTransaction(actorId, bookingId)));
 }
 
 export async function getMyBookings(riderId: string, query: PageQuery) {

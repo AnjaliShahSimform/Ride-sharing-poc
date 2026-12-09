@@ -8,6 +8,7 @@ import { prisma } from "../../lib/prisma";
 import { hasDeparted, isCancellationWindowClosed } from "../../lib/rideTime";
 import { invalidateSearchCache, invalidateSearchCacheAfter, withSearchCache } from "../../lib/searchCache";
 import { freeSeatsOnStretch, legOccupancy } from "../bookings/occupancy";
+import { publishAfterCommit } from "../inbox/publishAfterCommit";
 import { notifyRideTransition } from "../notifications/notify";
 import { assertVehicleCanServeRide } from "../vehicles/vehicles.service";
 import { replaceRoute, routeInclude } from "./rideRoute";
@@ -358,7 +359,12 @@ export function editRide(driverId: string, rideId: string, input: CreateRideInpu
 // distinct from the requireRole RBAC middleware (this route at all). Only a
 // SCHEDULED ride can transition; once CANCELLED or COMPLETED it's locked, per
 // design spec §6.
-async function transitionRide(driverId: string, rideId: string, toStatus: RideStatus) {
+// The one publishAfterCommit for cancelRide/completeRide: live pushes go out after commit.
+function transitionRide(driverId: string, rideId: string, toStatus: RideStatus) {
+  return publishAfterCommit(() => transitionRideTransaction(driverId, rideId, toStatus));
+}
+
+async function transitionRideTransaction(driverId: string, rideId: string, toStatus: RideStatus) {
   return prisma.$transaction(async (tx) => {
     const ride = await tx.ride.findUnique({ where: { id: rideId }, include: { driver: true } });
     if (!ride) {
@@ -466,41 +472,45 @@ export async function closeExpiredRides(now: Date = new Date()) {
 
   let closed = 0;
   for (const { id } of candidates) {
-    const didClose = await prisma.$transaction(async (tx) => {
-      // Take the Ride row lock first (Ride before Booking, like every other
-      // path) and re-check the conditions under it. SKIP LOCKED: if another
-      // instance — or a driver's manual cancel/complete — holds this ride right
-      // now, leave it; it's either being closed already or will show up as no
-      // longer SCHEDULED next tick.
-      const locked = await tx.$queryRaw<{ id: string }[]>`
-        SELECT "id" FROM "Ride"
-        WHERE "id" = ${id} AND "status" = 'SCHEDULED' AND "departureTime" < ${cutoff}
-        FOR UPDATE SKIP LOCKED`;
-      if (locked.length === 0) {
-        return false;
-      }
+    // One publishAfterCommit per ride: its riders' live pushes go out once its own
+    // transaction commits, independently of every other ride in the batch.
+    const didClose = await publishAfterCommit(() =>
+      prisma.$transaction(async (tx) => {
+        // Take the Ride row lock first (Ride before Booking, like every other
+        // path) and re-check the conditions under it. SKIP LOCKED: if another
+        // instance — or a driver's manual cancel/complete — holds this ride right
+        // now, leave it; it's either being closed already or will show up as no
+        // longer SCHEDULED next tick.
+        const locked = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "Ride"
+          WHERE "id" = ${id} AND "status" = 'SCHEDULED' AND "departureTime" < ${cutoff}
+          FOR UPDATE SKIP LOCKED`;
+        if (locked.length === 0) {
+          return false;
+        }
 
-      const ride = await tx.ride.findUniqueOrThrow({ where: { id }, include: { driver: true } });
-      const confirmed = await tx.booking.findMany({
-        where: { rideId: id, status: BookingStatus.CONFIRMED },
-        include: { rider: true },
-      });
-
-      if (confirmed.length > 0) {
-        await tx.ride.update({ where: { id }, data: { status: RideStatus.COMPLETED } });
-        await writeAuditLog(tx, "Ride", id, RideStatus.COMPLETED, "system", { reason: "AUTO_COMPLETED" });
-        await notifyRideTransition(tx, {
-          template: "RIDE_COMPLETED",
-          ride,
-          driver: ride.driver,
-          bookings: confirmed,
+        const ride = await tx.ride.findUniqueOrThrow({ where: { id }, include: { driver: true } });
+        const confirmed = await tx.booking.findMany({
+          where: { rideId: id, status: BookingStatus.CONFIRMED },
+          include: { rider: true },
         });
-      } else {
-        await tx.ride.update({ where: { id }, data: { status: RideStatus.CANCELLED } });
-        await writeAuditLog(tx, "Ride", id, "CANCELLED", "system", { reason: "EXPIRED_NO_BOOKINGS" });
-      }
-      return true;
-    });
+
+        if (confirmed.length > 0) {
+          await tx.ride.update({ where: { id }, data: { status: RideStatus.COMPLETED } });
+          await writeAuditLog(tx, "Ride", id, RideStatus.COMPLETED, "system", { reason: "AUTO_COMPLETED" });
+          await notifyRideTransition(tx, {
+            template: "RIDE_COMPLETED",
+            ride,
+            driver: ride.driver,
+            bookings: confirmed,
+          });
+        } else {
+          await tx.ride.update({ where: { id }, data: { status: RideStatus.CANCELLED } });
+          await writeAuditLog(tx, "Ride", id, "CANCELLED", "system", { reason: "EXPIRED_NO_BOOKINGS" });
+        }
+        return true;
+      }),
+    );
     if (didClose) {
       closed += 1;
     }

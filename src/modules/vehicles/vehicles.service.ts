@@ -6,6 +6,7 @@ import { writeAuditLog } from "../../lib/auditLog";
 import { sniffDocumentType } from "../../lib/fileType";
 import { prisma } from "../../lib/prisma";
 import * as storage from "../../lib/storage";
+import { publishAfterCommit } from "../inbox/publishAfterCommit";
 import { notifyVehicleReviewed } from "../notifications/notify";
 import type { CreateVehicleInput, ReviewQuery, ReviewVehicleInput, UpdateVehicleInput } from "./vehicles.schemas";
 
@@ -295,7 +296,12 @@ export async function listVehiclesForReview({ status, page, pageSize }: ReviewQu
   return { items, total, page, pageSize };
 }
 
-export async function reviewVehicle(adminId: string, vehicleId: string, input: ReviewVehicleInput) {
+// publishAfterCommit: the owner's live push goes out only after the review commits.
+export function reviewVehicle(adminId: string, vehicleId: string, input: ReviewVehicleInput) {
+  return publishAfterCommit(() => reviewVehicleTransaction(adminId, vehicleId, input));
+}
+
+async function reviewVehicleTransaction(adminId: string, vehicleId: string, input: ReviewVehicleInput) {
   return prisma.$transaction(async (tx) => {
     // Same lock as every vehicle write: two admins (or an admin and the driver
     // re-uploading) serialise here; the loser sees a non-PENDING status -> 409.
