@@ -24,8 +24,8 @@ never overlap. Filters (AND-combined, validated in `admin.schemas.ts`): users
 `YYYY-MM-DD` read as **IST calendar days**, both ends inclusive
 (`lib/rideTime.ts`'s `istDayStart`/`istDayEndExclusive`); an inverted range or
 an impossible date is a 400. `/users` never returns `passwordHash`; `/rides`
-returns every ride with a nested `driver` and a `bookedCount` (its `CONFIRMED`
-bookings). `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
+returns every ride with a nested `driver` and a `bookedCount` (the total `seats`
+held by its `CONFIRMED` bookings; the web button reads "N seats booked"). `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
 that ride's bookings, confirmed *and* cancelled, each with the rider's full contact
 (`name`, `email`, `phone`), the booked stretch (`fromLabel`, `toLabel`), `seats`, `unitPrice`, `price` and `createdAt`/`cancelledAt`. On the
 frontend, `Layout.tsx` widens its container to `max-w-7xl` on `/admin/*` paths (every

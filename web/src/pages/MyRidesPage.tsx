@@ -107,7 +107,7 @@ export function MyRidesPage() {
                 doesn't give seats back), so the count would be misleading there. */}
             {ride.status !== "CANCELLED" && (
               <p className="mt-1 text-sm text-gray-500">
-                {ride.totalSeats - ride.seatsAvailable} of {ride.totalSeats} seats booked
+                {ride.totalSeats - ride.seatsAvailable} of {ride.totalSeats} seats taken on the busiest stretch
               </p>
             )}
             {ride.status === "SCHEDULED" && editingRideId !== ride.id && (

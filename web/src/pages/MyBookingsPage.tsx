@@ -84,7 +84,13 @@ export function MyBookingsPage() {
             <p className="mt-1 text-sm text-gray-700">
               {booking.fromLabel} → {booking.toLabel} · {seatsText(booking.seats)} · {formatPrice(booking.price)}
             </p>
-            <p className="mt-1 text-sm text-gray-500">{new Date(booking.ride.departureTime).toLocaleString()}</p>
+            {/* The departure time is the ride's origin's; say so when the stretch
+                starts at a later stop. */}
+            <p className="mt-1 text-sm text-gray-500">
+              {booking.fromLabel !== booking.ride.originLabel
+                ? `Departs ${booking.ride.originLabel} at ${new Date(booking.ride.departureTime).toLocaleString()}`
+                : new Date(booking.ride.departureTime).toLocaleString()}
+            </p>
             {booking.driverContact && (
               <p className="mt-1 text-sm text-gray-500">
                 Driver: {booking.driverContact.name} · {booking.driverContact.phone}

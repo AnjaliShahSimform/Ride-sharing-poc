@@ -69,6 +69,23 @@ describe("MyBookingsPage", () => {
     expect(screen.queryByText(/your share/i)).not.toBeInTheDocument();
   });
 
+  it("says where the car leaves when the booked stretch starts at a later stop", async () => {
+    mockApi(() => envelope([{ ...booking, fromLabel: "Vadodara" }]));
+
+    renderPage();
+
+    expect(await screen.findByText(/^Departs Ahmedabad at /)).toBeInTheDocument();
+  });
+
+  it("shows just the departure time when the stretch starts at the ride's origin", async () => {
+    mockApi(() => envelope([booking]));
+
+    renderPage();
+
+    await screen.findByText("Ahmedabad → Surat · 2 seats · ₹761");
+    expect(screen.queryByText(/Departs/)).not.toBeInTheDocument();
+  });
+
   it("shows an explicit empty state", async () => {
     mockApi(() => envelope([]));
 

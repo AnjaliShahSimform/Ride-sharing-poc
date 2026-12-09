@@ -69,16 +69,17 @@ export async function getAllRides(query: AdminRidesQuery): Promise<Paged<unknown
     prisma.ride.count({ where }),
   ]);
 
-  // One grouped query for the whole page (not one per ride); rides with no
-  // confirmed bookings are absent from the result and default to 0.
+  // One grouped query for the whole page (not one per ride). bookedCount is
+  // the SEATS booked (a booking can hold several), not the number of booking
+  // rows; rides with no confirmed bookings are absent and default to 0.
   const counts = new Map<string, number>();
   if (items.length > 0) {
     const grouped = await prisma.booking.groupBy({
       by: ["rideId"],
       where: { rideId: { in: items.map((ride) => ride.id) }, status: "CONFIRMED" },
-      _count: { _all: true },
+      _sum: { seats: true },
     });
-    for (const row of grouped) counts.set(row.rideId, row._count._all);
+    for (const row of grouped) counts.set(row.rideId, row._sum.seats ?? 0);
   }
   return {
     items: items.map((ride) => ({ ...ride, bookedCount: counts.get(ride.id) ?? 0 })),

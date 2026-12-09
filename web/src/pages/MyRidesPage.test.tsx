@@ -52,6 +52,14 @@ function mockApi(list: (url: string) => unknown) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("MyRidesPage", () => {
+  it("labels the seat count as taken on the busiest stretch", async () => {
+    mockApi(() => envelope([{ ...scheduledRide, seatsAvailable: 1 }]));
+
+    renderPage();
+
+    expect(await screen.findByText("2 of 3 seats taken on the busiest stretch")).toBeInTheDocument();
+  });
+
   it("renders the driver's rides", async () => {
     mockApi(() => envelope([scheduledRide]));
 

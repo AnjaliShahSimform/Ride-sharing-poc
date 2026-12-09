@@ -53,7 +53,7 @@ adminRouter.get("/users", validateQuery(adminUsersQuerySchema), asyncHandler(get
  * /api/admin/rides:
  *   get:
  *     summary: List rides from every driver, newest first, paginated and filterable (admin only)
- *     description: Each ride also includes a nested driver object ({ id, name, email }) and bookedCount (integer, the ride's CONFIRMED bookings, 0 when none), neither present on the plain Ride schema, so the admin view doesn't need a second lookup per row. Filters combine with AND. Dates are YYYY-MM-DD, read as IST calendar days, both ends inclusive, and apply to the departure time.
+ *     description: Each ride also includes a nested driver object ({ id, name, email }) and bookedCount (integer, the total seats held by the ride's CONFIRMED bookings — a 2-seat booking counts 2 — 0 when none), neither present on the plain Ride schema, so the admin view doesn't need a second lookup per row. Filters combine with AND. Dates are YYYY-MM-DD, read as IST calendar days, both ends inclusive, and apply to the departure time.
  *     tags: [Admin]
  *     security: [{ cookieAuth: [] }]
  *     parameters:

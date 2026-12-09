@@ -104,6 +104,37 @@ describe("GET /api/admin/rides", () => {
   });
 });
 
+describe("GET /api/admin/rides bookedCount", () => {
+  it("sums the seats of CONFIRMED bookings, so a 2-seat booking counts 2 and a cancelled one counts 0", async () => {
+    const driver = await signup("driver@example.com", "DRIVER");
+    const ride = await driver.post("/api/rides").set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE).send(validRide);
+    expect(ride.status).toBe(201);
+    const rider = await signup("rider@example.com", "RIDER");
+    const booked = await rider
+      .post(`/api/rides/${ride.body.id}/bookings`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send({ seats: 2 });
+    expect(booked.status).toBe(201);
+    const other = await signup("other@example.com", "RIDER");
+    const second = await other
+      .post(`/api/rides/${ride.body.id}/bookings`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .send({ seats: 1 });
+    expect(second.status).toBe(201);
+    const cancelled = await other
+      .patch(`/api/bookings/${second.body.id}/cancel`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
+    expect(cancelled.status).toBe(200);
+    const admin = await createAdminAndLogin();
+
+    const res = await admin.get("/api/admin/rides");
+
+    expect(res.status).toBe(200);
+    const row = res.body.items.find((r: { id: string }) => r.id === ride.body.id);
+    expect(row.bookedCount).toBe(2);
+  });
+});
+
 describe("GET /api/admin/audit-logs", () => {
   it("rejects a non-admin (driver) caller", async () => {
     const agent = await signup("driver@example.com", "DRIVER");

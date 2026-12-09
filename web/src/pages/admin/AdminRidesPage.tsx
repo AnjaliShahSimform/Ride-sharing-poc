@@ -133,7 +133,7 @@ export function AdminRidesPage() {
                         onClick={() => setExpandedId(expanded ? null : ride.id)}
                         className="flex items-center gap-1 whitespace-nowrap text-blue-600 hover:underline"
                       >
-                        {ride.bookedCount} booked
+                        {ride.bookedCount} {ride.bookedCount === 1 ? "seat" : "seats"} booked
                         <span aria-hidden="true" className="text-xs">
                           {expanded ? "▾" : "▸"}
                         </span>
