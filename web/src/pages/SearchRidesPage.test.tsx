@@ -101,13 +101,13 @@ describe("SearchRidesPage results", () => {
     expect(card).not.toHaveTextContent("via");
   });
 
-  it("books the stepper's seats with the exact request body and shows the total", async () => {
+  it("books the seats the results were searched with, with the exact request body, and shows the total", async () => {
     const spy = mockApi();
     const user = userEvent.setup();
     renderPage();
+    await user.click(screen.getByRole("button", { name: "More seats" }));
     await search(user);
     await screen.findByRole("listitem");
-    await user.click(screen.getByRole("button", { name: "More seats" }));
 
     const book = screen.getByRole("button", { name: "Book 2 seats · ₹761" });
     await user.click(book);
@@ -117,6 +117,45 @@ describe("SearchRidesPage results", () => {
       body: { seats: 2, fromStopId: "s0", toStopId: "s2", expectedPrice: "380.50" },
     });
     expect(await screen.findByText("Booked! 2 seats · ₹761 total")).toBeInTheDocument();
+  });
+
+  it("keeps booking the searched seat count when the stepper changes after searching", async () => {
+    const spy = mockApi();
+    const user = userEvent.setup();
+    renderPage();
+    await search(user);
+    await screen.findByRole("listitem");
+    await user.click(screen.getByRole("button", { name: "More seats" }));
+    await user.click(screen.getByRole("button", { name: "More seats" }));
+
+    await user.click(screen.getByRole("button", { name: "Book 1 seat · ₹380.50" }));
+
+    expect(spy).toHaveBeenCalledWith("/api/rides/ride-1/bookings", {
+      method: "POST",
+      body: { seats: 1, fromStopId: "s0", toStopId: "s2", expectedPrice: "380.50" },
+    });
+  });
+
+  it("renders an old-shaped (pre-stops) cached result without crashing and offers no Book button", async () => {
+    const oldShape = {
+      id: "ride-1",
+      originLabel: "Ahmedabad",
+      destLabel: "Mumbai",
+      departureTime: "2027-01-01T06:00:00.000Z",
+      totalSeats: 4,
+      seatsAvailable: 2,
+      estimatedCost: "1000",
+    };
+    mockApi({ results: [oldShape] });
+    const user = userEvent.setup();
+    renderPage();
+    await search(user);
+
+    const card = await screen.findByRole("listitem");
+    expect(card).toHaveTextContent("Ahmedabad → Mumbai");
+    expect(card).not.toHaveTextContent("undefined");
+    expect(card).not.toHaveTextContent("NaN");
+    expect(screen.queryByRole("button", { name: /^Book/ })).not.toBeInTheDocument();
   });
 
   it("labels a single seat in the Book button", async () => {

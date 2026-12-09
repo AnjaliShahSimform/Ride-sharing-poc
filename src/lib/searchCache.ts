@@ -14,6 +14,11 @@ import { redis } from "./redis";
 // the database and stores under that generation's key, so a late store lands
 // on a key nobody reads again.
 //
+// Keys are also namespaced by a result-shape version ("v2"). Bump it whenever
+// the cached result's shape changes (v2: stops, per-stretch price and seats), so
+// entries another version of the code cached are unreachable from the first
+// request after a deploy instead of living out their TTL. GEN_KEY is unchanged.
+//
 // Optional and fail-open throughout: with no REDIS_URL, or any Redis error,
 // searches just go to Postgres.
 const GEN_KEY = "search:gen";
@@ -47,7 +52,7 @@ export async function withSearchCache<T>(params: string, load: () => Promise<T>)
   try {
     // Must be read before load() — see the race described above.
     const generation = (await redis.get(GEN_KEY)) ?? "0";
-    cacheKey = `search:${generation}:${createHash("sha256").update(params).digest("hex")}`;
+    cacheKey = `search:v2:${generation}:${createHash("sha256").update(params).digest("hex")}`;
     const hit = await redis.get(cacheKey);
     if (hit !== null) {
       return JSON.parse(hit) as T;

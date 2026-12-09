@@ -20,13 +20,15 @@ interface RideResult {
   seatsAvailable: number;
   // Full-trip price per seat; the card shows the matched stretch's unitPrice.
   estimatedCost: string;
-  stops: RideStop[];
+  // The fields below are absent from results an older server cached before
+  // stops existed (for up to a minute after a deploy): every use is guarded.
+  stops?: RideStop[];
   // The stops the rider's pickup and drop matched, the per-seat price of that
   // stretch and how many seats are free on it.
-  fromStop: RideStop;
-  toStop: RideStop;
-  unitPrice: string;
-  seatsFree: number;
+  fromStop?: RideStop;
+  toStop?: RideStop;
+  unitPrice?: string;
+  seatsFree?: number;
   // Straight-line distances from the searched pickup / drop, added by the
   // backend search; optional so an older cached response still renders.
   pickupDistanceKm?: number;
@@ -50,8 +52,12 @@ const MAX_SEATS = 8;
 // The ride's stops strictly between the matched pickup and drop, as "A, B"
 // ("" when there are none).
 function viaStops(ride: RideResult): string {
-  return ride.stops
-    .filter((stop) => stop.position > ride.fromStop.position && stop.position < ride.toStop.position)
+  const { fromStop, toStop } = ride;
+  if (!fromStop || !toStop) {
+    return "";
+  }
+  return (ride.stops ?? [])
+    .filter((stop) => stop.position > fromStop.position && stop.position < toStop.position)
     .map((stop) => stop.label)
     .join(", ");
 }
@@ -73,8 +79,12 @@ export function SearchRidesPage() {
   const [bookSuccess, setBookSuccess] = useState<string | null>(null);
   const [bookingInProgress, setBookingInProgress] = useState<string | null>(null);
 
+  // The seat count the displayed results were searched with. The stepper can
+  // move afterwards, but the cards (seats left, price) describe this number.
+  const searchedSeats = Number(submitted?.seats ?? MIN_SEATS);
+
   async function handleBook(ride: RideResult) {
-    if (bookingInProgress) {
+    if (bookingInProgress || !ride.fromStop || !ride.toStop) {
       return;
     }
     setBookError(null);
@@ -85,7 +95,7 @@ export function SearchRidesPage() {
       // the booking with a 409 if it changed, and computes the total itself.
       const booking = await apiFetch<{ seats: number; price: string }>(`/api/rides/${ride.id}/bookings`, {
         method: "POST",
-        body: { seats, fromStopId: ride.fromStop.id, toStopId: ride.toStop.id, expectedPrice: ride.unitPrice },
+        body: { seats: searchedSeats, fromStopId: ride.fromStop.id, toStopId: ride.toStop.id, expectedPrice: ride.unitPrice },
       });
       await queryClient.invalidateQueries({ queryKey: ["rides", "search"] });
       setBookSuccess(`Booked! ${seatsText(booking.seats)} · ${formatPrice(booking.price)} total`);
@@ -234,9 +244,10 @@ export function SearchRidesPage() {
                   <div className="min-w-0">
                     <p className="text-gray-900">
                       <span className="font-medium">
-                        {ride.fromStop.label} → {ride.toStop.label}
-                      </span>{" "}
-                      · {formatPrice(ride.unitPrice)} per seat · {seatsText(ride.seatsFree)} left
+                        {ride.fromStop?.label ?? ride.originLabel} → {ride.toStop?.label ?? ride.destLabel}
+                      </span>
+                      {ride.unitPrice !== undefined && <> · {formatPrice(ride.unitPrice)} per seat</>} ·{" "}
+                      {seatsText(ride.seatsFree ?? ride.seatsAvailable)} left
                     </p>
                     {viaStops(ride) && <p className="mt-0.5 text-sm text-gray-500">via {viaStops(ride)}</p>}
                     <p className="mt-1 text-sm text-gray-500">
@@ -248,7 +259,7 @@ export function SearchRidesPage() {
                       </p>
                     )}
                   </div>
-                  {isRider && (
+                  {isRider && ride.fromStop && ride.toStop && ride.unitPrice !== undefined && (
                     <button
                       onClick={() => handleBook(ride)}
                       disabled={bookingInProgress === ride.id}
@@ -256,7 +267,7 @@ export function SearchRidesPage() {
                     >
                       {bookingInProgress === ride.id
                         ? "Booking..."
-                        : `Book ${seatsText(seats)} · ${formatPrice(Number(ride.unitPrice) * seats)}`}
+                        : `Book ${seatsText(searchedSeats)} · ${formatPrice(Number(ride.unitPrice) * searchedSeats)}`}
                     </button>
                   )}
                 </li>

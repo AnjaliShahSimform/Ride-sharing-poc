@@ -437,7 +437,7 @@ the outbox just accumulates.
 
 `GET /api/rides/search` is cached in Redis (`src/lib/searchCache.ts`, wired in
 `rides.service.ts`'s `searchRides`). Cache keys are
-`search:<generation>:<sha256 of the exact query params>`; the generation is the
+`search:v2:<generation>:<sha256 of the exact query params>` (`v2` is the result-shape version, bumped when the cached shape changes so another version's entries are unreachable at once); the generation is the
 integer at Redis key `search:gen`. Every write that can change a search result
 — `createRide`, `editRide`, `cancelRide`, `completeRide`, `bookSeat`,
 `cancelBooking` — runs through `invalidateSearchCacheAfter(...)` and `INCR`s the
