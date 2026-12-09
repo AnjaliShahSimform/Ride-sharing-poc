@@ -9,6 +9,12 @@ const MUTATING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? "";
 
+// Absolute URL of an API path, for clients that can't go through apiFetch
+// (EventSource).
+export function apiUrl(path: string): string {
+  return API_BASE_URL + path;
+}
+
 export class ApiError extends Error {
   status: number;
   // The backend's error class name (e.g. "PhoneNotVerifiedError").
