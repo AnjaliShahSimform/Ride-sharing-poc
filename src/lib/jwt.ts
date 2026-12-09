@@ -7,6 +7,9 @@ export interface JwtPayload {
   // false = the account hasn't verified its phone (requireAuth blocks it). A
   // token with no claim predates phone verification and counts as verified.
   phoneVerified?: boolean;
+  // Expiry, in seconds since the epoch. Set by jsonwebtoken when signing, so it is present
+  // on every verified token; it is not part of what callers pass to signToken.
+  exp?: number;
 }
 
 export function signToken(payload: JwtPayload): string {

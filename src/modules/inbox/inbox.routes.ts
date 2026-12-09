@@ -11,6 +11,7 @@ import {
   unreadCountHandler,
 } from "./inbox.controller";
 import { notificationIdParamSchema } from "./inbox.schemas";
+import { streamHandler } from "./stream";
 
 export const inboxRouter = Router();
 
@@ -113,3 +114,30 @@ inboxRouter.post("/read-all", asyncHandler(markAllReadHandler));
  *       404: { description: No such notification for this user, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
 inboxRouter.post("/:id/read", validateParams(notificationIdParamSchema), asyncHandler(markReadHandler));
+
+/**
+ * @swagger
+ * /api/notifications/stream:
+ *   get:
+ *     summary: Live notification stream (Server-Sent Events)
+ *     description: |
+ *       Holds the connection open and pushes each new notification for the caller as it is
+ *       created. On connect the server sends `retry: 5000` and a `: connected` comment; then
+ *       `event: notification` / `id: <notification id>` / `data: <Notification JSON>`, and a
+ *       `: ping` comment every 25 s to keep proxies from closing an idle connection.
+ *       The stream ends when the access token expires (the client reconnects after refreshing
+ *       it), when the client disconnects, and on server shutdown. At most 5 streams per user:
+ *       a sixth evicts the oldest, which first receives `event: evicted` and should not
+ *       reconnect on its own. Nothing is replayed; fetch `GET /api/notifications` on connect.
+ *     tags: [Notifications]
+ *     security: [{ cookieAuth: [] }]
+ *     responses:
+ *       200:
+ *         description: An open event stream
+ *         content:
+ *           text/event-stream:
+ *             schema: { type: string }
+ *       401: { description: Not logged in, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       403: { description: Phone not verified, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ */
+inboxRouter.get("/stream", streamHandler);
