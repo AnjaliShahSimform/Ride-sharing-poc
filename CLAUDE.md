@@ -247,7 +247,7 @@ cd web && npm run build   # frontend production build
 
 ### The stray `DATABASE_URL` gotcha
 
-This machine has a `DATABASE_URL` exported somewhere in the environment (traced to a Claude Code shell snapshot, not a real profile file) pointing at the *other* project's Postgres container on port 5432 (on 8 Dec it was instead a hosted Neon URL; check with `env | grep DATABASE_URL`, masking the password). `src/config/env.ts` defends against this for the running app and for tests with `dotenv.config({ override: true })` — `.env` always wins there. **Raw `prisma` CLI commands are not covered** (Prisma's CLI does its own env loading and does not override an existing shell var), so `npx prisma migrate dev`, `migrate deploy`, `migrate status`, etc. run outside `npm run prisma:migrate` need `DATABASE_URL=postgresql://postgres:postgres@localhost:5433/ride_sharing?schema=public` prefixed explicitly or they will silently target the wrong database. The seed has the same problem: it loads dotenv *without* `override`, so the shell variable wins — to seed the local database run `env -u DATABASE_URL -u DIRECT_URL npm run db:seed` and check the `Seeding localhost:5433/ride_sharing` line it prints.
+This machine has a `DATABASE_URL` exported somewhere in the environment (traced to a Claude Code shell snapshot, not a real profile file) pointing at the *other* project's Postgres container on port 5432; it has at times pointed at a hosted Neon URL; check with `env | grep DATABASE_URL` (mask the password) and use `env -u DATABASE_URL -u DIRECT_URL` for the seed. `src/config/env.ts` defends against this for the running app and for tests with `dotenv.config({ override: true })` — `.env` always wins there. **Raw `prisma` CLI commands are not covered** (Prisma's CLI does its own env loading and does not override an existing shell var), so `npx prisma migrate dev`, `migrate deploy`, `migrate status`, etc. run outside `npm run prisma:migrate` need `DATABASE_URL=postgresql://postgres:postgres@localhost:5433/ride_sharing?schema=public` prefixed explicitly or they will silently target the wrong database. The seed has the same problem: it loads dotenv *without* `override`, so the shell variable wins — to seed the local database run `env -u DATABASE_URL -u DIRECT_URL npm run db:seed` and check the `Seeding localhost:5433/ride_sharing` line it prints.
 
 ### Two datasource URLs: `DATABASE_URL` vs `DIRECT_URL`
 
@@ -587,6 +587,45 @@ and it never changes.
   **reinterpreted as the per-seat price** (a ride that was 1200 for the car is now 1200
   a seat); `Booking.costShare` was renamed to `price` and copied to `unitPrice`, so
   existing bookings keep the share they had, with `seats = 1` and positions 0/1.
+- **Deploying this change.** The Dockerfile runs `prisma migrate deploy` when the new
+  container starts while the old instance may still be serving, and old code's `createRide`
+  inserts rides with no `RideStop`/`RidePrice` rows. Such a ride never appears in search, and
+  booking it is a 409 "This ride has no bookable route" until it is edited. Steps:
+  1. Take a Neon branch/snapshot first. Prisma has no down migration, so this is the
+     rollback story.
+  2. Deploy the API at a quiet time, **before** the web (the new web needs the new API shape;
+     the old web against the new API is the shorter-lived mismatch).
+  3. After cutover, run this repair SQL once (idempotent; running it again inserts nothing),
+     then there is nothing to redeploy. It mirrors the migration's backfill, restricted to
+     rides that still have no rows:
+
+     ```sql
+     BEGIN;
+     INSERT INTO "RideStop" ("id", "rideId", "position", "label", "lat", "lng")
+     SELECT gen_random_uuid()::text, r."id", 0, r."originLabel", r."originLat", r."originLng"
+     FROM "Ride" r
+     WHERE NOT EXISTS (SELECT 1 FROM "RideStop" s WHERE s."rideId" = r."id")
+     UNION ALL
+     SELECT gen_random_uuid()::text, r."id", 1, r."destLabel", r."destLat", r."destLng"
+     FROM "Ride" r
+     WHERE NOT EXISTS (SELECT 1 FROM "RideStop" s WHERE s."rideId" = r."id");
+
+     INSERT INTO "RidePrice" ("rideId", "fromPosition", "toPosition", "price")
+     SELECT r."id", 0, 1, r."estimatedCost"
+     FROM "Ride" r
+     WHERE NOT EXISTS (SELECT 1 FROM "RidePrice" p WHERE p."rideId" = r."id");
+     COMMIT;
+     ```
+
+     Both `NOT EXISTS` checks read one snapshot, so a repaired ride gets position 0 *and* 1
+     in the same statement; rides that already have stops or prices (every ride created by
+     the new code, including stopover rides) are untouched.
+  4. In-flight emails: `BOOKING_CONFIRMED` / `BOOKING_RECEIVED` outbox rows queued or
+     retrying at deploy time carry the old variables (`costShare`, `seatsAvailable`, no
+     `seats`). The renderers in `templates.ts` tolerate that shape (seats default 1,
+     `price ?? costShare`, `seatsLeft ?? seatsAvailable`, sentence omitted if neither), so
+     nothing needs draining. Likewise the search cache key is namespaced `search:v2:` so
+     entries the old code cached are unreachable from the first request.
 - **Tests.** Unit: `routePricing`, `occupancy`, `templates`; integration: `stops`,
   `bookings`, `admin`. The seed has no automated test (checked by hand with SQL).
 - **Seed.** Every seeded ride writes its `RideStop` and `RidePrice` rows (a ride without
