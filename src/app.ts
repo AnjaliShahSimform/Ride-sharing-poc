@@ -13,6 +13,7 @@ import { swaggerSpec } from "./config/swagger";
 import { adminRouter } from "./modules/admin/admin.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { bookingsRouter } from "./modules/bookings/bookings.routes";
+import { inboxRouter } from "./modules/inbox/inbox.routes";
 import { ridesRouter } from "./modules/rides/rides.routes";
 import { vehiclesRouter } from "./modules/vehicles/vehicles.routes";
 import { logger } from "./lib/logger";
@@ -72,6 +73,7 @@ app.use(
 app.use("/api/auth", authRouter);
 app.use("/api/rides", ridesRouter);
 app.use("/api/bookings", bookingsRouter);
+app.use("/api/notifications", inboxRouter);
 app.use("/api/vehicles", vehiclesRouter);
 app.use("/api/admin", adminRouter);
 

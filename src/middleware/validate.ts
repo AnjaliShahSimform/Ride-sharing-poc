@@ -17,3 +17,10 @@ export const validateQuery = (schema: ZodSchema) => (req: Request, _res: Respons
   req.query = schema.parse(req.query);
   next();
 };
+
+// Same idea for path parameters (req.params): parsed values are not written
+// back, since a params schema only validates (e.g. "is this a uuid").
+export const validateParams = (schema: ZodSchema) => (req: Request, _res: Response, next: NextFunction) => {
+  schema.parse(req.params);
+  next();
+};
