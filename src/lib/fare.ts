@@ -1,9 +1,9 @@
-// Sanity rules for a ride's `estimatedCost`. That value is the TOTAL trip cost,
-// which is split evenly among the riders who confirm — so the rule is about the
-// whole car trip, not one seat. It is judged against the straight-line distance
-// between origin and destination (no routing API involved): real roads are
-// longer, which the generous upper rate absorbs, and the lower rate is low
-// enough that no honest cost-sharing fare falls under it.
+// Sanity rules for a ride's prices. The band applies to a PER-SEAT price for
+// each pair of stops (a ride's `estimatedCost` is the per-seat price of its full
+// trip, pair 0 -> last), and each price is judged against that pair's own
+// straight-line distance (no routing API involved): real roads are longer,
+// which the generous upper rate absorbs, and the lower rate is low enough that
+// no honest cost-sharing fare falls under it.
 //
 // The numbers live here only. web/src/lib/fare.ts repeats them to show the
 // suggested range in the form (the two packages share no imports); change both.

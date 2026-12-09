@@ -65,8 +65,9 @@ async function createRideTransaction(driverId: string, input: CreateRideInput) {
         destLabel: last.label,
         departureTime: input.departureTime,
         totalSeats,
-        // Booking's atomic decrement (design spec §5) mutates this counter;
-        // totalSeats itself never changes after creation.
+        // Starts at totalSeats; afterwards a derived display value (free seats
+        // on the fullest stretch) that booking and cancel recompute under the
+        // Ride row lock. totalSeats itself never changes after creation.
         seatsAvailable: totalSeats,
         estimatedCost: input.estimatedCost,
       },

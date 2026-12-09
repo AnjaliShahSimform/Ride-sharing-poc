@@ -37,8 +37,8 @@ ridesRouter.use(requireAuth, writeLimiter);
  *         destLng: { type: number }
  *         departureTime: { type: string, format: date-time }
  *         totalSeats: { type: integer }
- *         seatsAvailable: { type: integer }
- *         estimatedCost: { type: string, description: "Decimal as a string, e.g. \"1200.00\" — never a float" }
+ *         seatsAvailable: { type: integer, description: "Derived display value: free seats on the fullest stretch (recomputed on booking and cancel); search results carry per-stretch seatsFree" }
+ *         estimatedCost: { type: string, description: "The per-seat price of the whole trip (origin to destination). Decimal as a string, e.g. \"1200.00\" — never a float" }
  *         status: { type: string, enum: [SCHEDULED, CANCELLED, COMPLETED] }
  *         vehicle: { type: object, nullable: true, description: "Snapshot (make, model, colour, plate). Only present on /api/rides/mine and admin lists — never on search." }
  *         stops:

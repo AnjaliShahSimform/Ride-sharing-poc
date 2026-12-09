@@ -367,15 +367,25 @@ describe("cancelling on a stopover ride", () => {
 
     const first = await book(a, rideId, stretch(stopIds, 0, 1));
     expect(first.status).toBe(201);
-    expect((await book(b, rideId, stretch(stopIds, 1, 3))).status).toBe(201);
+    const second = await book(b, rideId, stretch(stopIds, 1, 3));
+    expect(second.status).toBe(201);
 
     const cancel = await a.patch(`/api/bookings/${first.body.id}/cancel`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE);
     expect(cancel.status).toBe(200);
     expect(await confirmedSeatsPerLeg(rideId)).toEqual([0, 1, 1]);
+    // seatsAvailable is the free count on the fullest leg: Baroda -> Mumbai is still full.
+    expect((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).seatsAvailable).toBe(0);
 
     // Baroda->Mumbai is still taken; Ahmedabad->Baroda is free again.
     expect((await book(c, rideId, stretch(stopIds, 1, 2))).status).toBe(409);
-    expect((await book(d, rideId, stretch(stopIds, 0, 1))).status).toBe(201);
+    const third = await book(d, rideId, stretch(stopIds, 0, 1));
+    expect(third.status).toBe(201);
+
+    // Once every booking is cancelled the cancel path recomputes it back to a free seat.
+    for (const [rider, id] of [[b, second.body.id], [d, third.body.id]] as const) {
+      expect((await rider.patch(`/api/bookings/${id}/cancel`).set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)).status).toBe(200);
+    }
+    expect((await prisma.ride.findUniqueOrThrow({ where: { id: rideId } })).seatsAvailable).toBe(1);
   });
 
   it("cancelling the ride cancels every booking", async () => {
