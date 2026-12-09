@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../lib/api";
 import * as useCurrentUserModule from "../hooks/useCurrentUser";
 import { Layout } from "./Layout";
@@ -26,6 +26,11 @@ function renderLayout(path = "/rides") {
 }
 
 describe("Layout", () => {
+  // The bell fetches the unread count; keep the suite off the network.
+  beforeEach(() => {
+    vi.spyOn(api, "apiFetch").mockResolvedValue({ count: 0 });
+  });
+
   it("shows driver-only links for a user with the DRIVER role", () => {
     // @ts-expect-error -- partial mock, only the fields Layout reads
     vi.spyOn(useCurrentUserModule, "useCurrentUser").mockReturnValue({
@@ -92,5 +97,29 @@ describe("Layout", () => {
     expect(await screen.findByText("Login page")).toBeInTheDocument();
     expect(api.apiFetch).toHaveBeenCalledWith("/api/auth/logout", { method: "POST" });
     expect(queryClient.getQueryData(["currentUser"])).toBeUndefined();
+  });
+
+  it("shows the notification bell, before the profile chip, for a logged-in user", () => {
+    // @ts-expect-error -- partial mock, only the fields Layout reads
+    vi.spyOn(useCurrentUserModule, "useCurrentUser").mockReturnValue({
+      data: { user: { id: "1", name: "A", email: "a@example.com", phone: "1", roles: ["ADMIN"] } },
+    });
+
+    renderLayout();
+
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    const profile = screen.getByRole("link", { name: "Your profile" });
+    expect(bell.compareDocumentPosition(profile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(api.apiFetch).toHaveBeenCalledWith("/api/notifications/unread-count");
+  });
+
+  it("shows no notification bell and requests nothing while there is no user", () => {
+    // @ts-expect-error -- partial mock, only the fields Layout reads
+    vi.spyOn(useCurrentUserModule, "useCurrentUser").mockReturnValue({ data: undefined });
+
+    renderLayout();
+
+    expect(screen.queryByRole("button", { name: /notifications?$/ })).not.toBeInTheDocument();
+    expect(api.apiFetch).not.toHaveBeenCalled();
   });
 });

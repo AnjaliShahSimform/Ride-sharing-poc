@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { initialOf, roleSummary } from "../lib/profile";
+import { NotificationBell } from "./NotificationBell";
 
 // `end` so a link is active only on its own path, not on any path beneath it.
 function NavItem({ to, children }: { to: string; children: React.ReactNode }) {
@@ -55,6 +56,8 @@ export function Layout() {
               <NavItem to="/admin/audit-logs">Audit log</NavItem>
             </>
           )}
+          {/* Mounted only for a logged-in user: it opens the live stream. */}
+          {data && <NotificationBell />}
           {data && (
             <NavLink
               to="/profile"

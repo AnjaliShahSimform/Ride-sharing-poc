@@ -15,6 +15,7 @@ import { MyRidesPage } from "./pages/MyRidesPage";
 import { MyBookingsPage } from "./pages/MyBookingsPage";
 import { MyVehiclesPage } from "./pages/MyVehiclesPage";
 import { ProfilePage } from "./pages/ProfilePage";
+import { NotificationsPage } from "./pages/NotificationsPage";
 import { VerifyPhonePage } from "./pages/VerifyPhonePage";
 import { AdminUsersPage } from "./pages/admin/AdminUsersPage";
 import { AdminRidesPage } from "./pages/admin/AdminRidesPage";
@@ -65,6 +66,7 @@ const router = createBrowserRouter([
           { path: "/bookings/mine", element: <MyBookingsPage /> },
           { path: "/vehicles/mine", element: <MyVehiclesPage /> },
           { path: "/profile", element: <ProfilePage /> },
+          { path: "/notifications", element: <NotificationsPage /> },
           { path: "/admin/users", element: <AdminUsersPage /> },
           { path: "/admin/rides", element: <AdminRidesPage /> },
           { path: "/admin/vehicles", element: <AdminVehiclesPage /> },
