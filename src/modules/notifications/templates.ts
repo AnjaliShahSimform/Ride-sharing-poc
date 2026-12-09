@@ -6,6 +6,10 @@ export interface RideSummary {
   originLabel: string;
   destLabel: string;
   departureTime: string; // ISO string
+  // The ride's own origin, when the labels above are a booking's stretch. The
+  // car leaves there at departureTime, which matters when the stretch starts
+  // at a later stop. Optional so rows queued by older code still render.
+  departsFrom?: string;
 }
 
 export interface TemplateVars {
@@ -18,6 +22,9 @@ export interface TemplateVars {
     seats: number;
     price: string; // fixed total for all the booked seats
     ride: RideSummary; // originLabel/destLabel are the booking's own stretch
+    // Legacy: rows queued before per-seat pricing carry costShare instead of
+    // seats/price. Never written by the app any more; the renderer reads it.
+    costShare?: string;
   };
   // To the driver whose ride just got a booking.
   BOOKING_RECEIVED: {
@@ -28,6 +35,9 @@ export interface TemplateVars {
     price: string; // fixed total for all the booked seats
     seatsLeft: number; // free seats left on the booked stretch
     ride: RideSummary; // originLabel/destLabel are the booking's own stretch
+    // Legacy: rows queued before per-seat pricing carry seatsAvailable (seats
+    // left on the whole ride) and no seats/price/seatsLeft. Read-only fallback.
+    seatsAvailable?: number;
   };
   // To whichever party did NOT cancel.
   BOOKING_CANCELLED: {
@@ -76,8 +86,15 @@ function formatDeparture(iso: string): string {
   });
 }
 
+// The departure time is the ride's origin's. When the booked stretch starts at
+// a later stop, say where the car actually leaves from.
 function rideLine(ride: RideSummary): string {
-  return `${ride.originLabel} → ${ride.destLabel}, ${formatDeparture(ride.departureTime)}`;
+  const stretch = `${ride.originLabel} → ${ride.destLabel}`;
+  const time = formatDeparture(ride.departureTime);
+  if (ride.departsFrom && ride.departsFrom !== ride.originLabel) {
+    return `${stretch} (the car leaves ${ride.departsFrom} at ${time})`;
+  }
+  return `${stretch}, ${time}`;
 }
 
 function seatsText(seats: number): string {
@@ -88,6 +105,32 @@ function seatsText(seats: number): string {
 function rupees(amount: string): string {
   const n = Number(amount);
   return `₹${Number.isInteger(n) ? n : n.toFixed(2)}`;
+}
+
+// Queue rows written by older code lack some of the new fields (see the legacy
+// fields in TemplateVars), and the payload is untyped at runtime: fall back
+// instead of printing "undefined seats" or "₹NaN".
+function bookedSeats(seats: unknown): number {
+  return typeof seats === "number" && seats >= 1 ? seats : 1;
+}
+
+// "<before>₹760<after>", or "" when there is no usable amount.
+function totalSuffix(price: unknown, legacyCostShare: unknown, before: string, after = ""): string {
+  const raw = price ?? legacyCostShare;
+  if (raw === undefined || raw === null || raw === "" || Number.isNaN(Number(raw))) {
+    return "";
+  }
+  return `${before}${rupees(String(raw))}${after}`;
+}
+
+// One sentence, or none when no seat count survived in the payload.
+function seatsLeftLines(seatsLeft: unknown, legacySeatsAvailable: unknown): string[] {
+  for (const value of [seatsLeft, legacySeatsAvailable]) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return [`Seats still available on that stretch: ${value}.`];
+    }
+  }
+  return [];
 }
 
 // Builds both bodies from the same lines so text and HTML can't drift apart.
@@ -105,17 +148,17 @@ const renderers: { [T in TemplateName]: (vars: TemplateVars[T]) => RenderedEmail
     compose("Your ride booking is confirmed", v.riderName, [
       `You're booked on ${rideLine(v.ride)}.`,
       `Driver: ${v.driverName}, phone ${v.driverPhone}.`,
-      `Your booking: ${seatsText(v.seats)}, total ${rupees(v.price)}.`,
+      `Your booking: ${seatsText(bookedSeats(v.seats))}${totalSuffix(v.price, v.costShare, ", total ")}.`,
     ]),
   BOOKING_RECEIVED: (v) =>
     compose("New booking on your ride", v.driverName, [
-      `${v.riderName} (phone ${v.riderPhone}) booked ${seatsText(v.seats)} (total ${rupees(v.price)}) on ${rideLine(v.ride)}.`,
-      `Seats still available on that stretch: ${v.seatsLeft}.`,
+      `${v.riderName} (phone ${v.riderPhone}) booked ${seatsText(bookedSeats(v.seats))}${totalSuffix(v.price, undefined, " (total ", ")")} on ${rideLine(v.ride)}.`,
+      ...seatsLeftLines(v.seatsLeft, v.seatsAvailable),
     ]),
   BOOKING_CANCELLED: (v) =>
     compose("A booking was cancelled", v.recipientName, [
       v.cancelledBy === "RIDER"
-        ? `${v.otherName} cancelled their seat on ${rideLine(v.ride)}. The seat is available again.`
+        ? `${v.otherName} cancelled their booking on ${rideLine(v.ride)}. Those seats are available again.`
         : `${v.otherName}, the driver, cancelled your booking on ${rideLine(v.ride)}.`,
     ]),
   RIDE_CANCELLED: (v) =>

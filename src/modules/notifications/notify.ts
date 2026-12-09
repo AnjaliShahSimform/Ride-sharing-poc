@@ -11,13 +11,15 @@ import type { RideSummary } from "./templates";
 // A booking covers a stretch of the ride, so every email about it names that
 // stretch's stops rather than the ride's whole route.
 function stretchSummary(
-  ride: Pick<Ride, "departureTime">,
+  ride: Pick<Ride, "departureTime" | "originLabel">,
   stretch: { fromLabel: string; toLabel: string },
 ): RideSummary {
   return {
     originLabel: stretch.fromLabel,
     destLabel: stretch.toLabel,
     departureTime: ride.departureTime.toISOString(),
+    // The car leaves the ride's origin at departureTime, whatever stretch this is.
+    departsFrom: ride.originLabel,
   };
 }
 
