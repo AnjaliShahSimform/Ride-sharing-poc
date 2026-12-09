@@ -19,6 +19,10 @@ export interface StreamConnection {
 
 // A Set keeps insertion order, so the first entry is the oldest connection.
 const connections = new Map<string, Set<StreamConnection>>();
+// Set by closeAllConnections() at shutdown: a stream that arrives afterwards (its request
+// was still in the auth/limiter middleware, or came in on a keep-alive socket) is closed at
+// once instead of registering, so it cannot hold server.close() open.
+let closing = false;
 
 function unregister(userId: string, conn: StreamConnection): void {
   const set = connections.get(userId);
@@ -52,6 +56,10 @@ function evict(userId: string, conn: StreamConnection): void {
 
 // Registers a stream and returns its remove() function (safe to call any number of times).
 export function addConnection(userId: string, conn: StreamConnection): () => void {
+  if (closing) {
+    closeQuietly(conn);
+    return () => {};
+  }
   let set = connections.get(userId);
   if (!set) {
     set = new Set();
@@ -81,10 +89,18 @@ export function deliver(userId: string, item: NotificationItem): void {
 }
 
 // For shutdown: close every stream exactly once and leave the hub empty.
+// After it the hub refuses new connections (see `closing`).
 export function closeAllConnections(): void {
+  closing = true;
   const all = [...connections.values()].flatMap((set) => [...set]);
   connections.clear();
   for (const conn of all) closeQuietly(conn);
+}
+
+// Tests only: undo closeAllConnections()'s refusal so the next test can register streams
+// again (test files share this module across their tests).
+export function reopenHub(): void {
+  closing = false;
 }
 
 export function connectionCount(userId?: string): number {

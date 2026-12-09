@@ -26,6 +26,9 @@ export function formatSseEvent(e: SseEvent): string {
 // disconnect, when the access token expires, on eviction by a newer stream, or when the
 // hub closes it (shutdown / broken socket). Every one of those goes through close().
 export function streamHandler(req: Request, res: Response): void {
+  // The client may have gone away while the request sat in the async middleware
+  // (limiters): writing headers now would only surface as a noisy error.
+  if (res.destroyed || req.socket?.destroyed) return;
   const user = req.user!;
 
   res.status(200);

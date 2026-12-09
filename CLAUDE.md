@@ -466,7 +466,9 @@ pipeline stays in `src/modules/notifications/`).
   `POST /api/notifications/:id/read` (204, idempotent; **404** for a notification that isn't the
   caller's or doesn't exist, never revealing which; non-uuid id is 400 via the new
   `validateParams` in `middleware/validate.ts`), `POST /api/notifications/read-all`. Marking is
-  one conditional `updateMany` scoped by `id` and `userId`.
+  one conditional `updateMany` scoped by `id`, `userId` and `readAt IS NULL`; when it updates
+  nothing, a follow-up lookup scoped the same way (`id` + `userId`) decides between the
+  idempotent 204 (already read) and the 404 (not the caller's / doesn't exist).
 - **The stream: `GET /api/notifications/stream`** (`stream.ts`, behind `requireAuth`, so an
   unverified phone is a 403). Headers `text/event-stream`, `no-cache, no-transform`, `keep-alive`,
   `X-Accel-Buffering: no`, flushed at once; then `retry: 5000` and a `: connected` comment.
@@ -502,18 +504,31 @@ pipeline stays in `src/modules/notifications/`).
   push the auto-complete notification live — it is in the inbox and shows on the next fetch.
   The worker never subscribes. **Shutdown** (`server.ts`) unsubscribes and calls
   `closeAllConnections()` *before* `server.close`, since an open SSE response would otherwise
-  keep `server.close` waiting.
+  keep `server.close` waiting. After `closeAllConnections()` the hub refuses new streams: one
+  that arrives late (still in the middleware, or on a keep-alive socket) is closed at once and
+  never registered (`reopenHub()` undoes this, for tests only). `streamHandler` also returns
+  without writing if the client disconnected while the request was in the async middleware.
 - **Frontend.** `NotificationBell` (in `Layout`, for any logged-in, phone-verified user, admins
   included) calls `useNotificationStream`; badge `9+` above 9, hidden at 0; the panel shows the
   latest 10, "Mark all read" and "See all" (`/notifications`, `NotificationsPage`, page in the
-  URL via `useListParams`); clicking an item marks it read and navigates to its `link`. No toasts
-  — the badge is the live signal. `useNotificationStream` reconnect rules: on any `error` it
-  closes the source itself (so the browser's own retry can't run), first calls
-  `GET /api/notifications/unread-count` through `apiFetch` (which does the shared token refresh;
-  if that fails the stream is not retried), then reopens after a backoff of 1 s doubling to 30 s,
-  reset on a successful open. It does **not** reconnect after `event: evicted`, and stops after
-  5 consecutive failed opens (e.g. 403 unverified, 429); in both cases it waits for the tab to
-  become visible or focused — a user action, so six tabs can't evict each other in a loop.
+  URL via `useListParams`; its "Mark all read" shows when the unread count is above 0, like the
+  bell's); clicking an item marks it read, invalidates the linked page's queries and navigates to
+  its `link` only if it is an in-app path (`/…`, not `//…`). No toasts — the badge is the live
+  signal. Every `notification` event bumps the badge, refetches the list and invalidates the
+  queries of the page the type links to (`queryKeysToRefresh` in `web/src/lib/notifications.ts`:
+  `["rides"]`, `["bookings"]`, `["vehicles"]` prefixes; never `currentUser` or search), so a
+  driver sitting on My rides sees a new booking appear. `useNotificationStream` reconnect rules:
+  on any `error` it closes the source itself (so the browser's own retry can't run), first calls
+  `GET /api/notifications/unread-count` through `apiFetch` (which does the shared token refresh),
+  then reopens after a backoff of 1 s doubling to 30 s, reset on a successful open. If that call
+  fails with a **401** (refresh failed = logged out) the stream is **stopped** for good (until
+  remount). **Any other failure** (network, 5xx) counts as a failed attempt and is retried with the
+  same backoff; after **5 consecutive failed attempts** (a stream that never opened, e.g. 403
+  unverified or 429, or a failed call; one attempt counts once) it waits for the tab to become
+  visible or focused. After `event: evicted` it also waits for visible/focus — a user action, so
+  six tabs can't evict each other in a loop. **A hidden tab closes its stream** (no timers, a
+  pending reconnect is dropped) so a forgotten tab doesn't keep the free Render instance and Neon
+  awake; it reopens when the tab becomes visible (one stream even if visible and focus both fire).
   Every open and every focus refetches the count (and the list if mounted).
 - **Env.** `IN_APP_NOTIFICATIONS_ENABLED` (default `true`; a kill switch that makes
   `addNotification` a no-op, independent of `NOTIFICATIONS_ENABLED`) and `SSE_HEARTBEAT_MS`

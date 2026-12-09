@@ -19,7 +19,7 @@ import {
   startInboxSubscriber,
   stopInboxSubscriber,
 } from "../../src/modules/inbox/bus";
-import { addConnection, closeAllConnections, type StreamConnection } from "../../src/modules/inbox/hub";
+import { addConnection, closeAllConnections, reopenHub, type StreamConnection } from "../../src/modules/inbox/hub";
 import type { NotificationItem } from "../../src/modules/inbox/types";
 
 function fakeConn() {
@@ -68,6 +68,7 @@ function fakeSubscriber() {
 afterEach(async () => {
   await stopInboxSubscriber();
   closeAllConnections();
+  reopenHub();
   state.redis = undefined;
 });
 

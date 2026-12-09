@@ -12,7 +12,7 @@ export interface JwtPayload {
   exp?: number;
 }
 
-export function signToken(payload: JwtPayload): string {
+export function signToken(payload: Omit<JwtPayload, "exp">): string {
   return jwt.sign(payload, env.JWT_SECRET, { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] });
 }
 

@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../src/app";
 import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
-import { addConnection, closeAllConnections } from "../../src/modules/inbox/hub";
+import { addConnection, closeAllConnections, reopenHub } from "../../src/modules/inbox/hub";
 import { closeExpiredRides } from "../../src/modules/rides/rides.service";
 import { resetDb } from "./testDb";
 
 beforeEach(resetDb);
 afterEach(() => {
   closeAllConnections();
+  reopenHub();
 });
 
 type Agent = ReturnType<typeof request.agent>;

@@ -5,6 +5,7 @@ import {
   closeAllConnections,
   connectionCount,
   deliver,
+  reopenHub,
   type StreamConnection,
 } from "../../src/modules/inbox/hub";
 import type { NotificationItem } from "../../src/modules/inbox/types";
@@ -27,6 +28,7 @@ function item(id = "n1"): NotificationItem {
 
 afterEach(() => {
   closeAllConnections();
+  reopenHub();
 });
 
 describe("inbox hub", () => {
@@ -200,6 +202,31 @@ describe("inbox hub", () => {
     expect(connectionCount()).toBe(0);
   });
 
+  it("after closeAllConnections a new connection is closed at once and not registered", () => {
+    closeAllConnections();
+    const late = fakeConn();
+
+    const remove = addConnection("user-a", late);
+
+    expect(late.close).toHaveBeenCalledTimes(1);
+    expect(late.send).not.toHaveBeenCalled();
+    expect(connectionCount()).toBe(0);
+    deliver("user-a", item());
+    expect(late.send).not.toHaveBeenCalled();
+    expect(() => remove()).not.toThrow();
+  });
+
+  it("reopenHub (tests only) lets connections register again after closeAllConnections", () => {
+    closeAllConnections();
+    reopenHub();
+    const conn = fakeConn();
+
+    addConnection("user-a", conn);
+
+    expect(conn.close).not.toHaveBeenCalled();
+    expect(connectionCount("user-a")).toBe(1);
+  });
+
   it("a throwing send does not stop delivery to the others and drops that connection", () => {
     const first = fakeConn();
     const bad = {
@@ -219,8 +246,11 @@ describe("inbox hub", () => {
     expect(last.send).toHaveBeenCalledTimes(1);
     expect(connectionCount("user-a")).toBe(2);
 
+    expect(bad.close).toHaveBeenCalledTimes(1);
+
     deliver("user-a", item("n2"));
     expect(bad.send).toHaveBeenCalledTimes(1);
+    expect(bad.close).toHaveBeenCalledTimes(1);
     expect(first.send).toHaveBeenCalledTimes(2);
     expect(last.send).toHaveBeenCalledTimes(2);
   });

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../../src/app";
 import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
-import { addConnection, closeAllConnections } from "../../src/modules/inbox/hub";
+import { addConnection, closeAllConnections, reopenHub } from "../../src/modules/inbox/hub";
 import { addNotification } from "../../src/modules/inbox/inbox.service";
 import { publishAfterCommit } from "../../src/modules/inbox/publishAfterCommit";
 import { resetDb } from "./testDb";
@@ -187,6 +187,7 @@ describe("publishAfterCommit", () => {
 
   afterEach(() => {
     closeAllConnections();
+    reopenHub();
   });
 
   // Also proves the collector survives a Prisma interactive transaction.

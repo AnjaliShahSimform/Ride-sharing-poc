@@ -7,7 +7,7 @@ import { app } from "../../src/app";
 import { env } from "../../src/config/env";
 import { prisma } from "../../src/lib/prisma";
 import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE } from "../../src/middleware/csrf";
-import { closeAllConnections, connectionCount, deliver } from "../../src/modules/inbox/hub";
+import { closeAllConnections, connectionCount, deliver, reopenHub } from "../../src/modules/inbox/hub";
 import type { NotificationItem } from "../../src/modules/inbox/types";
 import { resetDb } from "./testDb";
 
@@ -32,6 +32,7 @@ const openStreams: http.ClientRequest[] = [];
 afterEach(() => {
   for (const req of openStreams.splice(0)) req.destroy();
   closeAllConnections();
+  reopenHub();
 });
 
 interface OpenStream {
@@ -44,11 +45,15 @@ interface OpenStream {
   ended: Promise<void>;
 }
 
-async function signup(email: string): Promise<{ cookie: string; userId: string }> {
+async function signup(
+  email: string,
+  role: "DRIVER" | "RIDER" = "RIDER",
+  name = "Stream User",
+): Promise<{ cookie: string; userId: string }> {
   const res = await request(app)
     .post("/api/auth/signup")
     .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
-    .send({ name: "Stream User", email, phone: "9999999999", password: "correct-horse", role: "RIDER" });
+    .send({ name, email, phone: "9999999999", password: "correct-horse", role });
   const cookies = (res.headers["set-cookie"] as unknown as string[]).map((c) => c.split(";")[0]);
   const user = await prisma.user.findUniqueOrThrow({ where: { email } });
   return { cookie: cookies.join("; "), userId: user.id };
@@ -196,6 +201,53 @@ describe("GET /api/notifications/stream", () => {
     await streams[0].ended;
     expect(connectionCount(userId)).toBe(5);
     expect(streams[1].text()).not.toContain("evicted");
+  });
+
+  // End to end (spec §8): a real booking -> collector -> hub -> HTTP stream.
+  it("a driver's open stream receives BOOKING_RECEIVED when a rider books through the API", async () => {
+    const driver = await signup("e2e-driver@example.com", "DRIVER", "Dara Driver");
+    const rider = await signup("e2e-rider@example.com", "RIDER", "Rina Rider");
+    const posted = await request(app)
+      .post("/api/rides")
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .set("Cookie", driver.cookie)
+      .send({
+        originLat: 23.0225,
+        originLng: 72.5714,
+        destLat: 19.076,
+        destLng: 72.8777,
+        originLabel: "Ahmedabad",
+        destLabel: "Mumbai",
+        departureTime: "2027-01-01T06:00:00.000Z",
+        totalSeats: 3,
+        estimatedCost: "1000.00",
+      });
+    expect(posted.status).toBe(201);
+
+    const s = await openStream(driver.cookie);
+    await s.waitFor((t) => t.includes(": connected"));
+
+    const booked = await request(app)
+      .post(`/api/rides/${posted.body.id}/bookings`)
+      .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+      .set("Cookie", rider.cookie)
+      .send({ seats: 2 });
+    expect(booked.status).toBe(201);
+
+    const text = await s.waitFor((t) => t.includes("event: notification"));
+    const match = /event: notification\nid: ([^\n]+)\ndata: ([^\n]+)\n\n/.exec(text);
+    expect(match).not.toBeNull();
+    const payload = JSON.parse(match![2]);
+    expect(payload).toMatchObject({
+      type: "BOOKING_RECEIVED",
+      title: "New booking",
+      body: "Rina Rider booked 2 seats from Ahmedabad to Mumbai.",
+      link: "/rides/mine",
+      readAt: null,
+    });
+    expect(match![1]).toBe(payload.id);
+    const row = await prisma.notification.findUniqueOrThrow({ where: { id: payload.id } });
+    expect(row.userId).toBe(driver.userId);
   });
 
   it("requires login", async () => {
