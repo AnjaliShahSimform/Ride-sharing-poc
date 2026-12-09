@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md) — its original equal cost-split was replaced by fixed per-seat prices, see "Stopovers and per-seat pricing" below; the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend supports, stopovers included. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md). Stopovers and per-seat, per-pair pricing (up to three stopovers per ride, a driver-set price for every pair of stops, booking 1-8 seats between any two stops at a price fixed at booking time) is complete (backend and `web/`) per [2026-12-08-stopovers-per-seat-pricing-design.md](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md) and [its plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md).
+A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md) — its original equal cost-split was replaced by fixed per-seat prices, see "Stopovers and per-seat pricing" below; the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend supports, stopovers included. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md). Stopovers and per-seat, per-pair pricing (up to three stopovers per ride, a driver-set price for every pair of stops, booking 1-8 seats between any two stops at a price fixed at booking time) is complete (backend and `web/`) per [2026-12-08-stopovers-per-seat-pricing-design.md](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md) and [its plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md). In-app notifications (a stored per-user inbox, a navbar bell and a live Server-Sent Events stream for the same six events that send emails) are complete (backend and `web/`) per [2026-12-09-in-app-notifications-sse-design.md](docs/superpowers/specs/2026-12-09-in-app-notifications-sse-design.md) and [its plan](docs/superpowers/plans/2026-12-09-in-app-notifications-sse.md); see "In-app notifications (inbox + SSE)".
 
 ### Admin module
 
@@ -432,6 +432,108 @@ the outbox just accumulates.
   Bookings and rate limiting).
 - Footgun: `tsx watch` (`npm run dev`) restarts the relay on every file save;
   harmless because unpublished rows are simply picked up again.
+- The same events also create in-app notifications from the same `notify.ts`, independent
+  of `NOTIFICATIONS_ENABLED`; see "In-app notifications (inbox + SSE)" below.
+
+### In-app notifications (inbox + SSE)
+
+Design: [spec](docs/superpowers/specs/2026-12-09-in-app-notifications-sse-design.md),
+[plan](docs/superpowers/plans/2026-12-09-in-app-notifications-sse.md). The bell in the navbar:
+a stored per-user inbox (the source of truth) plus a live push over Server-Sent Events. Same six
+events as the emails (booking created -> rider `BOOKING_CONFIRMED` and driver `BOOKING_RECEIVED`,
+`BOOKING_CANCELLED` to the *other* party, `RIDE_CANCELLED` / `RIDE_COMPLETED` to every `CONFIRMED`
+rider, `VEHICLE_REVIEWED` to the vehicle's owner). Code is `src/modules/inbox/` (the email
+pipeline stays in `src/modules/notifications/`).
+
+- **The inbox row is written inside the change's transaction.** `notify.ts` is still the single
+  place deciding who gets what: next to each email it calls `addNotification(tx, userId, {type,
+  title, body, link})` (`inbox.service.ts`), so a notification exists iff the change committed
+  (same rule as `writeAuditLog` and `enqueueEmail`). `title`/`body`/`link` are stored **rendered**
+  (a snapshot, like `Booking.fromLabel`), so a later rename or template change never rewrites
+  history; `link` is an in-app path (`/bookings/mine`, `/rides/mine`, `/vehicles/mine`). `type`
+  lets the UI pick styling. Table `Notification`: `readAt` null = unread; its `readAt`/`createdAt`
+  are deliberately `timestamptz` (the other tables use `timestamp(3)`). The list index
+  `(userId, createdAt DESC, id DESC)` is in the schema; the **partial unread index**
+  (`(userId) WHERE "readAt" IS NULL`) exists only in the migration, which Prisma cannot declare
+  (same as the booking partial unique index) — don't "fix" the drift.
+- **No phone numbers in generated text.** Titles/bodies carry names, the booking's own stretch
+  labels and amounts only; contact details stay on the pages that already gate them. The one
+  exception is the admin's rejection note on `VEHICLE_REVIEWED`, which is admin-authored free
+  text copied as typed and is not covered by that guarantee.
+- **REST** (`requireAuth`, router-level `writeLimiter`, everything scoped by the caller's id):
+  `GET /api/notifications` (paginated, `{ items, total, page, pageSize }`, newest first, same
+  schema as `GET /api/bookings/mine`), `GET /api/notifications/unread-count` -> `{ count }`,
+  `POST /api/notifications/:id/read` (204, idempotent; **404** for a notification that isn't the
+  caller's or doesn't exist, never revealing which; non-uuid id is 400 via the new
+  `validateParams` in `middleware/validate.ts`), `POST /api/notifications/read-all`. Marking is
+  one conditional `updateMany` scoped by `id` and `userId`.
+- **The stream: `GET /api/notifications/stream`** (`stream.ts`, behind `requireAuth`, so an
+  unverified phone is a 403). Headers `text/event-stream`, `no-cache, no-transform`, `keep-alive`,
+  `X-Accel-Buffering: no`, flushed at once; then `retry: 5000` and a `: connected` comment.
+  Each notification is `event: notification`, `id: <notification id>`, `data: <item JSON>`.
+  A `: ping` comment goes out every `SSE_HEARTBEAT_MS` (25 s) so Render's proxy doesn't drop an
+  idle connection. **The server ends the stream when the JWT's `exp` passes**: `EventSource`
+  can't refresh a cookie, so a stream outliving the access token would keep serving an expired
+  session; the client reconnects. At most **5 streams per user** (`MAX_STREAMS_PER_USER` in
+  `hub.ts`): a sixth evicts the oldest after sending `event: evicted`, so the client can tell
+  eviction from a normal end (see below). **No server replay and no `Last-Event-ID` handling:**
+  the inbox *is* the replay — the client refetches on every (re)open and on focus.
+- **Live push happens only after commit.** `addNotification` hands the new item to a collector
+  (`publishAfterCommit.ts`, `AsyncLocalStorage`, which survives `prisma.$transaction` callbacks),
+  and the service entry point runs under `publishAfterCommit(work)`: if `work` resolves, the
+  collected items are published; if it throws/rolls back, nothing is (publishing inside the
+  transaction would announce a row a rollback then removes). The wrappers are `bookSeat`,
+  `cancelBooking`, `transitionRide`, each per-ride transaction in `closeExpiredRides`, and
+  `reviewVehicle`. **One outermost wrapper per service call:** a nested wrapper just runs its
+  work inside the outer collector, so only the outermost publishes; don't call one wrapped
+  service from another expecting separate publishes. Publishing is **not awaited** (a slow
+  Redis can't delay the HTTP response), and a collector that has already finished ignores late
+  `addNotification` calls (a fire-and-forget promise started inside `work`). A crash between
+  commit and publish loses only the live push; the row is in the inbox.
+- **Hub and Redis.** `hub.ts` is a module-level `Map<userId, Set<connection>>` (insertion order
+  = oldest first); `deliver` sends to that user's connections only, and a connection whose
+  `send` throws is dropped. `bus.ts` (`INBOX_CHANNEL = "inbox:notifications"`): with Redis
+  ready, `publishNotification` only `PUBLISH`es `{ userId, item }`; every **web** process
+  subscribes (`startInboxSubscriber`, a duplicate of the shared client, started in `server.ts`,
+  never blocks boot) and delivers received messages locally, *including its own* — so there is
+  exactly one delivery path and no double delivery. If Redis is absent/not ready or the PUBLISH
+  fails, it delivers to local connections directly (fail-open like the limiter and search
+  cache). Known limit: a **separate worker process without Redis** (docker-compose layout) can't
+  push the auto-complete notification live — it is in the inbox and shows on the next fetch.
+  The worker never subscribes. **Shutdown** (`server.ts`) unsubscribes and calls
+  `closeAllConnections()` *before* `server.close`, since an open SSE response would otherwise
+  keep `server.close` waiting.
+- **Frontend.** `NotificationBell` (in `Layout`, for any logged-in, phone-verified user, admins
+  included) calls `useNotificationStream`; badge `9+` above 9, hidden at 0; the panel shows the
+  latest 10, "Mark all read" and "See all" (`/notifications`, `NotificationsPage`, page in the
+  URL via `useListParams`); clicking an item marks it read and navigates to its `link`. No toasts
+  — the badge is the live signal. `useNotificationStream` reconnect rules: on any `error` it
+  closes the source itself (so the browser's own retry can't run), first calls
+  `GET /api/notifications/unread-count` through `apiFetch` (which does the shared token refresh;
+  if that fails the stream is not retried), then reopens after a backoff of 1 s doubling to 30 s,
+  reset on a successful open. It does **not** reconnect after `event: evicted`, and stops after
+  5 consecutive failed opens (e.g. 403 unverified, 429); in both cases it waits for the tab to
+  become visible or focused — a user action, so six tabs can't evict each other in a loop.
+  Every open and every focus refetches the count (and the list if mounted).
+- **Env.** `IN_APP_NOTIFICATIONS_ENABLED` (default `true`; a kill switch that makes
+  `addNotification` a no-op, independent of `NOTIFICATIONS_ENABLED`) and `SSE_HEARTBEAT_MS`
+  (default 25000).
+- **Adding a new notification:** call `addNotification` from `notify.ts` **inside the
+  transaction** that makes the change, and run the service entry point that owns that
+  transaction under `publishAfterCommit`. Without the wrapper the row exists but only shows up
+  on the next fetch; without being in the transaction it can outlive a rollback.
+- **Deploy.** The migration (`20261209100000_add_notifications`) only adds a table, so it is
+  safe with the old code still running; no ordering runbook. Old web builds against the new API
+  just don't show a bell.
+- **Known limits.** No retention job — the table grows (cleaning old read items is the
+  follow-up); per-open-tab streams, so a user holds up to 5 connections; the separate-worker
+  limit above.
+- **Verification.** Integration tests: `inbox`, `inboxEvents` (six events, rollback writes
+  nothing, no phone numbers), `inboxStream` (a real HTTP server via `app.listen(0)` since
+  Supertest can't read an endless stream: headers, live delivery, heartbeat, expiry close,
+  eviction); unit: `inboxHub`, `inboxBus`, `publishAfterCommit`; web: the hook, bell, page.
+  `vitest.config.ts` doesn't touch `IN_APP_NOTIFICATIONS_ENABLED` (it stays on while
+  `NOTIFICATIONS_ENABLED` is off for email), so the suite exercises the inbox.
 
 ### Search cache (Redis, generation-counter invalidation)
 
@@ -747,6 +849,7 @@ sync with what actually happened.
     stray shell `DATABASE_URL` pointing at another project's local Postgres, counts as local;
     read the `Seeding <host>/<db>` line the seed prints before trusting a run.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
+- The SSE stream test (`tests/integration/inboxStream.test.ts`) starts the app on a real HTTP server (`app.listen(0)`) because Supertest can't consume an endless response; `IN_APP_NOTIFICATIONS_ENABLED` stays on in `vitest.config.ts` while email is off (see "In-app notifications (inbox + SSE)").
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.
 - This codebase follows strict TDD: a failing test is written and run first, then the minimal implementation, then refactor. Follow the same discipline for new endpoints.
 - Exception: the Booking module deliberately skips this discipline — no automated tests were written for it beyond the one required concurrency test in `bookSeat`. This was a scoped, explicit decision for this module, not an oversight; see the Global Constraints section of [2026-10-09-booking-module.md](docs/superpowers/plans/2026-10-09-booking-module.md) for the reasoning.
