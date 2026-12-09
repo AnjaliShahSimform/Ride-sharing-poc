@@ -113,6 +113,33 @@ describe("useNotificationStream", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["notifications", "list"] });
   });
 
+  it("a notification event invalidates the queries of the page it links to", async () => {
+    const { queryClient } = setup();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    await act0(() => latest().emit("notification", JSON.stringify({ id: "n-1", type: "BOOKING_RECEIVED" })));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["rides"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["bookings"] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["vehicles"] });
+
+    invalidate.mockClear();
+    await act0(() => latest().emit("notification", JSON.stringify({ id: "n-2", type: "VEHICLE_REVIEWED" })));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["vehicles"] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["rides"] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["currentUser"] });
+  });
+
+  it("a notification event with unparseable data still updates the badge and list", async () => {
+    const { queryClient } = setup();
+    queryClient.setQueryData(["notifications", "unread"], { count: 1 });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    await act0(() => latest().emit("notification", "not json"));
+
+    expect(queryClient.getQueryData(["notifications", "unread"])).toEqual({ count: 2 });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["notifications", "list"] });
+  });
+
   it("a notification with no cached count refetches it instead of writing NaN", async () => {
     const { queryClient } = setup();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
@@ -267,6 +294,110 @@ describe("useNotificationStream", () => {
     await advance(120_000);
 
     expect(instances()).toHaveLength(1);
+    expect(openInstances()).toHaveLength(0);
+  });
+
+  it("a network error on the refresh call retries with backoff and recovers (focused tab keeps live updates)", async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue({ count: 4 });
+    const { queryClient } = setup();
+    await act0(() => latest().open());
+
+    await act0(() => latest().fail());
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await advance(999);
+    expect(instances()).toHaveLength(1);
+    await advance(1);
+    expect(instances()).toHaveLength(2);
+
+    // the server is reachable again but the new stream drops once more
+    await act0(() => latest().fail());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(["notifications", "unread"])).toEqual({ count: 4 });
+    await advance(1999);
+    expect(instances()).toHaveLength(2);
+    await advance(1);
+    expect(instances()).toHaveLength(3);
+    await act0(() => latest().open());
+    expect(openInstances()).toHaveLength(1);
+  });
+
+  it("five non-401 refresh failures in a row wait for focus, which reopens the stream", async () => {
+    fetchSpy.mockRejectedValue(new api.ApiError(503, "Service Unavailable"));
+    setup();
+    await act0(() => latest().open());
+
+    for (const wait of [1000, 2000, 4000, 8000]) {
+      await act0(() => latest().fail());
+      await advance(wait);
+    }
+    expect(instances()).toHaveLength(5);
+
+    await act0(() => latest().fail());
+    await advance(120_000);
+    expect(instances()).toHaveLength(5);
+    expect(openInstances()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act0(() => window.dispatchEvent(new Event("focus")));
+    expect(instances()).toHaveLength(6);
+    expect(openInstances()).toHaveLength(1);
+  });
+
+  it("a 401 from the refresh call stops for good: focus and visibility do not reopen", async () => {
+    fetchSpy.mockRejectedValue(new api.ApiError(401, "Unauthorized"));
+    setup();
+    await act0(() => latest().open());
+
+    await act0(() => latest().fail());
+    await advance(120_000);
+    await act0(() => window.dispatchEvent(new Event("focus")));
+    await act0(() => setVisibility("visible"));
+
+    expect(instances()).toHaveLength(1);
+    expect(openInstances()).toHaveLength(0);
+  });
+
+  it("a hidden tab closes the stream with nothing pending, and becoming visible reopens one stream", async () => {
+    const { queryClient } = setup();
+    await act0(() => latest().open());
+
+    await act0(() => setVisibility("hidden"));
+    expect(latest().closed).toBe(true);
+    expect(openInstances()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(120_000);
+    expect(instances()).toHaveLength(1);
+
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    await act0(() => setVisibility("visible"));
+    await act0(() => window.dispatchEvent(new Event("focus")));
+    expect(instances()).toHaveLength(2);
+    expect(openInstances()).toHaveLength(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["notifications"] });
+  });
+
+  it("hiding the tab cancels a pending reconnect and an in-flight refresh", async () => {
+    let resolveFetch: (v: unknown) => void = () => {};
+    fetchSpy.mockReturnValueOnce(new Promise((resolve) => (resolveFetch = resolve)));
+    setup();
+
+    // in-flight refresh, then hidden: the refresh result must not schedule a reopen
+    await act0(() => latest().fail());
+    await act0(() => setVisibility("hidden"));
+    await act0(() => resolveFetch({ count: 1 }));
+    await advance(120_000);
+    expect(instances()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // visible again: one fresh stream; a failure schedules a reconnect; hiding cancels it
+    await act0(() => setVisibility("visible"));
+    expect(instances()).toHaveLength(2);
+    await act0(() => latest().fail());
+    expect(vi.getTimerCount()).toBe(1);
+    await act0(() => setVisibility("hidden"));
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(120_000);
+    expect(instances()).toHaveLength(2);
     expect(openInstances()).toHaveLength(0);
   });
 

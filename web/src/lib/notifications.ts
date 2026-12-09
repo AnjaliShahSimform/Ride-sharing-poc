@@ -32,3 +32,25 @@ export const NOTIFICATION_LIST_KEY = ["notifications", "list"] as const;
 
 export const UNREAD_COUNT_PATH = "/api/notifications/unread-count";
 export const NOTIFICATION_STREAM_PATH = "/api/notifications/stream";
+
+// Query-key prefixes of the pages a notification of this type links to, so a live
+// event (or a click) refreshes that page's data, not just the badge. ["rides"] covers
+// My rides and a ride's rider list; ["bookings"] covers My bookings; ["vehicles"] covers
+// My vehicles. Never the current user, and search results stay as they are.
+const REFRESH_ON: Record<NotificationType, readonly (readonly string[])[]> = {
+  BOOKING_RECEIVED: [["rides"], ["bookings"]],
+  BOOKING_CANCELLED: [["rides"], ["bookings"]],
+  RIDE_CANCELLED: [["rides"], ["bookings"]],
+  RIDE_COMPLETED: [["rides"], ["bookings"]],
+  BOOKING_CONFIRMED: [["bookings"], ["rides"]],
+  VEHICLE_REVIEWED: [["vehicles"]],
+};
+
+export function queryKeysToRefresh(type: NotificationType): string[][] {
+  return (REFRESH_ON[type] ?? []).map((key) => [...key]);
+}
+
+// A notification's link is server-written, but navigate only to an in-app path.
+export function isInternalLink(link: string): boolean {
+  return link.startsWith("/") && !link.startsWith("//");
+}

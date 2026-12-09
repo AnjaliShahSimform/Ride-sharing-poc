@@ -17,7 +17,8 @@ function Panel({ unreadCount, onClose }: { unreadCount: number; onClose: (return
 
   async function handleSelect(item: NotificationItem) {
     await openNotification(item);
-    onClose(true);
+    // We are on the linked page now: leave focus where the navigation put it.
+    onClose(false);
   }
 
   async function handleMarkAll() {

@@ -159,6 +159,20 @@ describe("NotificationBell", () => {
     expect(readCall).toBeGreaterThan(-1);
   });
 
+  it("after navigating from an item, focus is not pulled back to the bell", async () => {
+    mockApi({ items: [item({ id: "n-7", link: "/rides/mine" })] });
+    const user = userEvent.setup();
+    renderBell();
+    const bell = await screen.findByRole("button", { name: "1 unread notification" });
+    await user.click(bell);
+
+    await user.click(await screen.findByRole("button", { name: /Booking confirmed/ }));
+
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/rides/mine"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bell).not.toHaveFocus();
+  });
+
   it("does not call the API to mark an already-read item, but still navigates", async () => {
     const spy = mockApi({ items: [item({ id: "n-8", link: "/bookings/mine", readAt: "2026-12-09T10:00:00.000Z" })] });
     const user = userEvent.setup();

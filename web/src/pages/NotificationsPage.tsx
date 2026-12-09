@@ -3,13 +3,15 @@ import { ListError, ListLoading } from "../components/admin/ListMessages";
 import { Pagination } from "../components/admin/Pagination";
 import { NotificationRow } from "../components/NotificationRow";
 import { useClampPage, useListParams } from "../hooks/useListParams";
-import { useMarkAllRead, useNotificationList } from "../hooks/useNotifications";
+import { useMarkAllRead, useNotificationList, useUnreadCount } from "../hooks/useNotifications";
 import { useOpenNotification } from "../hooks/useOpenNotification";
 
 export function NotificationsPage() {
   const list = useListParams([] as const);
   const { data, isLoading, isError, error } = useNotificationList(list.page, list.pageSize);
   useClampPage(data, list.page, list.pageSize, list.setPage);
+  // Like the bell: unread notifications may be on other pages than this one.
+  const unread = useUnreadCount().data?.count ?? 0;
   const markAllRead = useMarkAllRead();
   const openNotification = useOpenNotification();
   const [actionError, setActionError] = useState(false);
@@ -27,7 +29,7 @@ export function NotificationsPage() {
     <div>
       <div className="mb-6 flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold text-gray-900">Notifications</h1>
-        {data?.items.some((n) => n.readAt === null) && (
+        {unread > 0 && (
           <button
             type="button"
             onClick={handleMarkAll}
