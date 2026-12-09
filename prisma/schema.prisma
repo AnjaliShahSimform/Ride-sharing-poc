@@ -53,7 +53,27 @@ model User {
   refreshTokens     RefreshToken[]
   phoneVerifiedAt   DateTime?
   phoneVerification PhoneVerification?
+  notifications     Notification[]
   createdAt         DateTime           @default(now())
+}
+
+// In-app inbox (src/modules/notifications/). One row per recipient, written in
+// the same transaction as the change that caused it. title/body/link are stored
+// rendered, so a later template change never rewrites history. The partial index
+// on unread rows ("readAt" IS NULL) exists only in the migration SQL: Prisma
+// cannot express it here.
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String
+  link      String
+  readAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 // One pending SMS code per user (src/modules/auth/phoneVerification.service.ts).

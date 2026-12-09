@@ -53,6 +53,16 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((v) => (v === undefined ? undefined : v === "true")),
+  // In-app notifications (the inbox + SSE stream). A kill switch only: unset
+  // means "on", and it is independent of NOTIFICATIONS_ENABLED (email), so the
+  // test suite, which turns email off, still exercises the inbox.
+  IN_APP_NOTIFICATIONS_ENABLED: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === "true")),
+  // How often an idle SSE connection gets a comment line, so proxies don't
+  // close it for silence.
+  SSE_HEARTBEAT_MS: z.coerce.number().int().positive().default(25000),
   // Run the relay + consumer inside the web process. Required on Render's
   // free plan (background workers aren't free); set to false and run
   // `node dist/worker.js` as its own process (docker-compose's `worker`).
@@ -140,6 +150,7 @@ if (!parsed.success) {
 export const env = {
   ...parsed.data,
   NOTIFICATIONS_ENABLED: parsed.data.NOTIFICATIONS_ENABLED ?? true,
+  IN_APP_NOTIFICATIONS_ENABLED: parsed.data.IN_APP_NOTIFICATIONS_ENABLED ?? true,
   REQUIRE_APPROVED_VEHICLE: parsed.data.REQUIRE_APPROVED_VEHICLE ?? true,
   REQUIRE_PHONE_VERIFICATION: parsed.data.REQUIRE_PHONE_VERIFICATION ?? true,
   REDIS_URL: parsed.data.REDIS_ENABLED === false ? undefined : parsed.data.REDIS_URL,
