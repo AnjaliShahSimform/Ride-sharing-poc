@@ -62,3 +62,8 @@ export const adminRidesQuerySchema = z
 export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
 export type AdminUsersQuery = z.infer<typeof adminUsersQuerySchema>;
 export type AdminRidesQuery = z.infer<typeof adminRidesQuerySchema>;
+
+// :id of /rides/:id — a non-uuid is a 400, not a database lookup.
+export const rideIdParamSchema = z.object({
+  id: z.string().uuid("id must be a valid id"),
+});

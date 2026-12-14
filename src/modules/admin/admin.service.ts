@@ -2,6 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { NotFoundError } from "../../lib/AppError";
 import { istDayEndExclusive, istDayStart } from "../../lib/rideTime";
 import { prisma } from "../../lib/prisma";
+import { legOccupancy } from "../bookings/occupancy";
+import { routeInclude } from "../rides/rideRoute";
 import type { AdminRidesQuery, AdminUsersQuery, AuditLogQuery } from "./admin.schemas";
 
 // Every admin list returns this envelope, so the frontend has one pager.
@@ -102,32 +104,95 @@ export interface AdminRideBooking {
   rider: { id: string; name: string; email: string; phone: string };
 }
 
+// What an admin sees of one booking: the stretch, seats, prices and the rider's
+// contact. Shared by the bookings list and the ride detail.
+const adminBookingSelect = {
+  id: true,
+  status: true,
+  seats: true,
+  unitPrice: true,
+  price: true,
+  fromLabel: true,
+  toLabel: true,
+  createdAt: true,
+  cancelledAt: true,
+  rider: { select: { id: true, name: true, email: true, phone: true } },
+} satisfies Prisma.BookingSelect;
+
+// Postgres rejects a NUL byte in text (-> 500), and no real id contains one.
+const hasNul = (id: string) => id.includes("\0");
+
 // Every booking on a ride, confirmed and cancelled, with the rider's contact
 // details (admin-only). Unpaginated: bounded by the ride's seat count plus its
 // cancelled bookings.
 export async function getRideBookings(rideId: string): Promise<AdminRideBooking[]> {
-  // Postgres rejects a NUL byte in text (-> 500), and no real id contains one.
-  const ride = rideId.includes("\0")
+  const ride = hasNul(rideId)
     ? null
     : await prisma.ride.findUnique({ where: { id: rideId }, select: { id: true } });
   if (!ride) throw new NotFoundError("Ride not found");
+  return prisma.booking.findMany({
+    where: { rideId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: adminBookingSelect,
+  });
+}
+
+// One ride with everything an admin needs to look into it: the driver's contact,
+// the vehicle snapshot, the route (stops, per-pair prices with stop labels),
+// seat occupancy per leg, every booking and the ride's audit trail.
+export async function getRideDetail(rideId: string) {
+  const ride = hasNul(rideId)
+    ? null
+    : await prisma.ride.findUnique({
+        where: { id: rideId },
+        include: {
+          driver: { select: { id: true, name: true, email: true, phone: true } },
+          vehicle: true,
+          ...routeInclude,
+        },
+      });
+  if (!ride) throw new NotFoundError("Ride not found");
+
   const bookings = await prisma.booking.findMany({
     where: { rideId },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: {
-      id: true,
-      status: true,
-      seats: true,
-      unitPrice: true,
-      price: true,
-      fromLabel: true,
-      toLabel: true,
-      createdAt: true,
-      cancelledAt: true,
-      rider: { select: { id: true, name: true, email: true, phone: true } },
-    },
+    select: { ...adminBookingSelect, fromPosition: true, toPosition: true },
   });
-  return bookings;
+  const auditLog = await prisma.auditLog.findMany({
+    where: {
+      OR: [
+        { entityType: "Ride", entityId: rideId },
+        { entityType: "Booking", entityId: { in: bookings.map((b) => b.id) } },
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+
+  // Occupancy comes from the CONFIRMED bookings, per leg (leg k runs stop k ->
+  // k+1); Ride.seatsAvailable is only the fullest-leg display value.
+  const confirmed = bookings.filter((b) => b.status === "CONFIRMED");
+  const occupancy = legOccupancy(confirmed, Math.max(0, ride.stops.length - 1));
+  const labelAt = (position: number) => ride.stops.find((s) => s.position === position)?.label ?? "";
+  const legs = occupancy.map((seatsBooked, k) => ({
+    fromPosition: k,
+    toPosition: k + 1,
+    fromLabel: labelAt(k),
+    toLabel: labelAt(k + 1),
+    seatsBooked,
+    seatsFree: Math.max(0, ride.totalSeats - seatsBooked),
+  }));
+  const prices = [...ride.prices]
+    .sort((a, b) => a.fromPosition - b.fromPosition || a.toPosition - b.toPosition)
+    .map((p) => ({ ...p, fromLabel: labelAt(p.fromPosition), toLabel: labelAt(p.toPosition) }));
+
+  return {
+    ...ride,
+    prices,
+    bookedSeats: confirmed.reduce((sum, b) => sum + b.seats, 0),
+    legs,
+    bookings,
+    auditLog,
+  };
 }
 
 export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>> {

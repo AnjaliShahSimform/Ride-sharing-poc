@@ -2,7 +2,7 @@ import { Router } from "express";
 import { asyncHandler } from "../../lib/asyncHandler";
 import { requireAuth, requireRole } from "../../middleware/auth.middleware";
 import { writeLimiter } from "../../middleware/rateLimit";
-import { validateBody, validateQuery } from "../../middleware/validate";
+import { validateBody, validateParams, validateQuery } from "../../middleware/validate";
 import { listVehiclesForReviewHandler, reviewVehicleHandler } from "../vehicles/vehicles.controller";
 import { reviewQuerySchema, reviewVehicleSchema } from "../vehicles/vehicles.schemas";
 import {
@@ -10,8 +10,9 @@ import {
   getAllUsersHandler,
   getAuditLogsHandler,
   getRideBookingsHandler,
+  getRideDetailHandler,
 } from "./admin.controller";
-import { adminRidesQuerySchema, adminUsersQuerySchema, auditLogQuerySchema } from "./admin.schemas";
+import { adminRidesQuerySchema, adminUsersQuerySchema, auditLogQuerySchema, rideIdParamSchema } from "./admin.schemas";
 
 export const adminRouter = Router();
 
@@ -78,6 +79,46 @@ adminRouter.get("/users", validateQuery(adminUsersQuerySchema), asyncHandler(get
  *       403: { description: Caller isn't an ADMIN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
 adminRouter.get("/rides", validateQuery(adminRidesQuerySchema), asyncHandler(getAllRidesHandler));
+
+/**
+ * @swagger
+ * /api/admin/rides/{id}:
+ *   get:
+ *     summary: Everything about one ride — driver, vehicle, route, occupancy, bookings, audit trail (admin only)
+ *     description: |
+ *       The ride's own columns plus
+ *       `driver` ({ id, name, email, phone }), `vehicle` (the RideVehicle snapshot taken when the ride was posted, null for a ride posted without one),
+ *       `stops` (driving order) and `prices` (every priced pair, per seat, with `fromLabel`/`toLabel`),
+ *       `bookedSeats` (seats held by CONFIRMED bookings), `legs` (per leg of the route: `seatsBooked`, `seatsFree`; `seatsAvailable` on the ride is only the fullest-leg display value),
+ *       `bookings` (every booking, confirmed and cancelled, oldest first, same fields as `/rides/{id}/bookings` plus `fromPosition`/`toPosition`, with the rider's name, email and phone)
+ *       and `auditLog` (the ride's own audit entries and those of its bookings, newest first).
+ *     tags: [Admin]
+ *     security: [{ cookieAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200:
+ *         description: The ride with its related data
+ *         content:
+ *           application/json:
+ *             schema:
+ *               allOf:
+ *                 - $ref: '#/components/schemas/Ride'
+ *                 - type: object
+ *                   properties:
+ *                     driver: { type: object, properties: { id: { type: string }, name: { type: string }, email: { type: string }, phone: { type: string } } }
+ *                     vehicle: { type: object, nullable: true, properties: { vehicleId: { type: string }, make: { type: string }, model: { type: string }, colour: { type: string }, plate: { type: string } } }
+ *                     stops: { type: array, items: { type: object, properties: { id: { type: string }, position: { type: integer }, label: { type: string }, lat: { type: number }, lng: { type: number } } } }
+ *                     prices: { type: array, items: { type: object, properties: { fromPosition: { type: integer }, toPosition: { type: integer }, price: { type: string }, fromLabel: { type: string }, toLabel: { type: string } } } }
+ *                     bookedSeats: { type: integer }
+ *                     legs: { type: array, items: { type: object, properties: { fromPosition: { type: integer }, toPosition: { type: integer }, fromLabel: { type: string }, toLabel: { type: string }, seatsBooked: { type: integer }, seatsFree: { type: integer } } } }
+ *                     bookings: { type: array, items: { type: object } }
+ *                     auditLog: { type: array, items: { type: object } }
+ *       400: { description: id isn't a valid uuid, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       403: { description: Caller isn't an ADMIN, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ *       404: { description: No ride with that id, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+ */
+adminRouter.get("/rides/:id", validateParams(rideIdParamSchema), asyncHandler(getRideDetailHandler));
 
 /**
  * @swagger

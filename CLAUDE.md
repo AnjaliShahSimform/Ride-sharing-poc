@@ -25,7 +25,13 @@ never overlap. Filters (AND-combined, validated in `admin.schemas.ts`): users
 (`lib/rideTime.ts`'s `istDayStart`/`istDayEndExclusive`); an inverted range or
 an impossible date is a 400. `/users` never returns `passwordHash`; `/rides`
 returns every ride with a nested `driver` and a `bookedCount` (the total `seats`
-held by its `CONFIRMED` bookings; the web button reads "N seats booked"). `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
+held by its `CONFIRMED` bookings; the web button reads "N seats booked"). `GET /api/admin/rides/:id` (uuid, else 400; 404 if unknown) is the one-call ride detail:
+the ride's columns, `driver` (`id`, `name`, `email`, `phone`), the `vehicle` snapshot, `stops`,
+`prices` (every pair with `fromLabel`/`toLabel`), `bookedSeats`, `legs` (per leg `seatsBooked`/
+`seatsFree`, computed from the CONFIRMED bookings with `legOccupancy`, since `seatsAvailable`
+is only the fullest-leg display value), `bookings` (as below plus `fromPosition`/`toPosition`)
+and `auditLog` (the ride's own entries and those of its bookings, newest first, not paginated).
+The list endpoint is unchanged. `GET /api/admin/rides/:id/bookings` (not paginated, oldest first) returns
 that ride's bookings, confirmed *and* cancelled, each with the rider's full contact
 (`name`, `email`, `phone`), the booked stretch (`fromLabel`, `toLabel`), `seats`, `unitPrice`, `price` and `createdAt`/`cancelledAt`. On the
 frontend, `Layout.tsx` widens its container to `max-w-7xl` on `/admin/*` paths (every
