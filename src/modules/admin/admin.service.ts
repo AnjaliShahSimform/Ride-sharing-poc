@@ -6,14 +6,6 @@ import { legOccupancy } from "../bookings/occupancy";
 import { routeInclude } from "../rides/rideRoute";
 import type { AdminRidesQuery, AdminUsersQuery, AuditLogQuery } from "./admin.schemas";
 
-// Every admin list returns this envelope, so the frontend has one pager.
-export interface Paged<T> {
-  items: T[];
-  total: number;
-  page: number;
-  pageSize: number;
-}
-
 // Inclusive IST-day range -> Prisma DateTime filter; undefined when neither end is set.
 function istDayRange(from?: string, to?: string): Prisma.DateTimeFilter | undefined {
   if (!from && !to) return undefined;
@@ -25,7 +17,7 @@ function istDayRange(from?: string, to?: string): Prisma.DateTimeFilter | undefi
 
 const contains = (value: string) => ({ contains: value, mode: "insensitive" as const });
 
-export async function getAllUsers(query: AdminUsersQuery): Promise<Paged<unknown>> {
+export async function getAllUsers(query: AdminUsersQuery) {
   const { page, pageSize, role, q, joinedFrom, joinedTo } = query;
   const where: Prisma.UserWhereInput = {
     ...(role && { roles: { has: role } }),
@@ -46,7 +38,7 @@ export async function getAllUsers(query: AdminUsersQuery): Promise<Paged<unknown
   return { items, total, page, pageSize };
 }
 
-export async function getAllRides(query: AdminRidesQuery): Promise<Paged<unknown>> {
+export async function getAllRides(query: AdminRidesQuery) {
   const { page, pageSize, status, q, departureFrom, departureTo } = query;
   const where: Prisma.RideWhereInput = {
     ...(status && { status }),
@@ -91,19 +83,6 @@ export async function getAllRides(query: AdminRidesQuery): Promise<Paged<unknown
   };
 }
 
-export interface AdminRideBooking {
-  id: string;
-  status: "CONFIRMED" | "CANCELLED";
-  seats: number;
-  unitPrice: Prisma.Decimal;
-  price: Prisma.Decimal;
-  fromLabel: string;
-  toLabel: string;
-  createdAt: Date;
-  cancelledAt: Date | null;
-  rider: { id: string; name: string; email: string; phone: string };
-}
-
 // What an admin sees of one booking: the stretch, seats, prices and the rider's
 // contact. Shared by the bookings list and the ride detail.
 const adminBookingSelect = {
@@ -118,6 +97,9 @@ const adminBookingSelect = {
   cancelledAt: true,
   rider: { select: { id: true, name: true, email: true, phone: true } },
 } satisfies Prisma.BookingSelect;
+
+// Derived from the select, so the type can't drift from what is queried.
+export type AdminRideBooking = Prisma.BookingGetPayload<{ select: typeof adminBookingSelect }>;
 
 // Postgres rejects a NUL byte in text (-> 500), and no real id contains one.
 const hasNul = (id: string) => id.includes("\0");
@@ -195,7 +177,7 @@ export async function getRideDetail(rideId: string) {
   };
 }
 
-export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>> {
+export async function getAuditLogs(query: AuditLogQuery) {
   const { page, pageSize, entityType, action, from, to } = query;
   const where: Prisma.AuditLogWhereInput = {
     ...(entityType && { entityType }),
@@ -213,3 +195,5 @@ export async function getAuditLogs(query: AuditLogQuery): Promise<Paged<unknown>
   ]);
   return { items, total, page, pageSize };
 }
+
+export type AdminRideDetail = Awaited<ReturnType<typeof getRideDetail>>;
