@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -193,21 +193,68 @@ describe("PostRidePage payment flow", () => {
     expect(verifyRidePayment).toHaveBeenCalledWith("pay-1", razorpayPaid);
   });
 
-  it("reuses the payment when the form is unchanged after dismissing Checkout", async () => {
+  it("keeps the button disabled and ignores a second submit while Checkout is open", async () => {
     mockApi();
-    vi.mocked(openCheckout).mockImplementation(async (_c, h) => h.onDismiss());
+    vi.mocked(openCheckout).mockImplementation(async () => undefined); // resolves, no outcome yet
     const user = userEvent.setup();
     renderPage();
     await fillCommon(user);
     await user.click(await screen.findByRole("button", { name: PAY_BUTTON }));
     await waitFor(() => expect(openCheckout).toHaveBeenCalledTimes(1));
+
     const button = screen.getByRole("button", { name: PAY_BUTTON });
-    await waitFor(() => expect(button).toBeEnabled());
-
+    expect(button).toBeDisabled();
     await user.click(button);
+    // Even a submit that gets past the disabled attribute (before a re-render) is ignored.
+    fireEvent.submit(button.closest("form")!);
+    fireEvent.submit(button.closest("form")!);
 
+    expect(createRidePayment).toHaveBeenCalledTimes(1);
+    expect(openCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  it("after Checkout is dismissed, re-enables the button and reuses the same order", async () => {
+    mockApi();
+    let handlers: Parameters<typeof openCheckout>[1] | undefined;
+    vi.mocked(openCheckout).mockImplementation(async (_c, h) => {
+      handlers = h;
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await fillCommon(user);
+    await user.click(await screen.findByRole("button", { name: PAY_BUTTON }));
+    await waitFor(() => expect(openCheckout).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: PAY_BUTTON })).toBeDisabled();
+
+    act(() => handlers!.onDismiss());
+
+    const button = screen.getByRole("button", { name: PAY_BUTTON });
+    expect(button).toBeEnabled();
+    await user.click(button);
     await waitFor(() => expect(openCheckout).toHaveBeenCalledTimes(2));
     expect(createRidePayment).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(openCheckout).mock.calls[1][0]).toEqual(vi.mocked(openCheckout).mock.calls[0][0]);
+  });
+
+  it("keeps the button disabled while a payment made in Checkout is being verified", async () => {
+    mockApi();
+    let handlers: Parameters<typeof openCheckout>[1] | undefined;
+    vi.mocked(openCheckout).mockImplementation(async (_c, h) => {
+      handlers = h;
+    });
+    let finishVerify!: (v: PaymentView) => void;
+    vi.mocked(verifyRidePayment).mockImplementation(() => new Promise((resolve) => (finishVerify = resolve)));
+    const user = userEvent.setup();
+    renderPage();
+    await fillCommon(user);
+    await user.click(await screen.findByRole("button", { name: PAY_BUTTON }));
+    await waitFor(() => expect(openCheckout).toHaveBeenCalledTimes(1));
+
+    act(() => handlers!.onPaid(razorpayPaid));
+    expect(screen.getByRole("button", { name: PAY_BUTTON })).toBeDisabled();
+    await act(async () => finishVerify(payment({ status: "RIDE_CREATED", rideId: "ride-1", checkout: null })));
+
+    expect(await screen.findByText("My rides page")).toBeInTheDocument();
   });
 
   it("creates a new payment when the form changed since the last one", async () => {

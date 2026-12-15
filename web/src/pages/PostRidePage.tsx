@@ -45,6 +45,10 @@ export function PostRidePage() {
   const [waiting, setWaiting] = useState(false);
   const [refundNotice, setRefundNotice] = useState<string | null>(null);
   const mounted = useRef(true);
+  // Synchronous twin of `busy`: `disabled` only applies after a re-render, so a
+  // fast second submit would otherwise slip through. Held from submit until the
+  // attempt ends (error, Checkout dismissed, or the paid result is settled).
+  const inFlight = useRef(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -124,22 +128,33 @@ export function PostRidePage() {
     }
   }
 
-  // Runs a step after the payment window or the dev button: verify/dev-pay,
-  // then act on the result.
-  async function settle(step: () => Promise<PaymentView>) {
+  function begin() {
+    inFlight.current = true;
     setBusy(true);
+  }
+
+  function release() {
+    inFlight.current = false;
+    if (mounted.current) setBusy(false);
+  }
+
+  // Runs a step after the payment window or the dev button: verify/dev-pay,
+  // then act on the result. Owns the guard until the result is settled.
+  async function settle(step: () => Promise<PaymentView>) {
+    begin();
     setError(null);
     try {
       await handleResult(await step());
     } catch (err) {
       fail(err);
     } finally {
-      if (mounted.current) setBusy(false);
+      release();
     }
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (inFlight.current) return;
     setError(null);
     setRefundNotice(null);
     const route = buildRouteBody(origin, dest, stopovers, prices);
@@ -153,7 +168,9 @@ export function PostRidePage() {
       ...(vehicleId && { vehicleId }),
     };
     const key = JSON.stringify(body);
-    setBusy(true);
+    begin();
+    // Stays held while Checkout is open: onDismiss or settle (via onPaid) release it.
+    let keepHeld = false;
     try {
       let current = payment && payment.body === key && payment.view.status === "CREATED" ? payment : null;
       if (!current) {
@@ -168,16 +185,13 @@ export function PostRidePage() {
       }
       await openCheckout(checkout, {
         onPaid: (r) => void settle(() => verifyRidePayment(id, r)),
-        onDismiss: () => {
-          if (mounted.current) setBusy(false);
-        },
+        onDismiss: release,
       });
+      keepHeld = true;
     } catch (err) {
       fail(err);
     } finally {
-      // While Checkout is open the driver can dismiss it and pay again, so the
-      // button is usable as soon as the window is up.
-      if (mounted.current) setBusy(false);
+      if (!keepHeld) release();
     }
   }
 
@@ -265,7 +279,9 @@ export function PostRidePage() {
         <button
           type="button"
           disabled={busy || waiting}
-          onClick={() => void settle(() => devPay(payment.view.id))}
+          onClick={() => {
+            if (!inFlight.current) void settle(() => devPay(payment.view.id));
+          }}
           className="mt-2 w-full rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:text-gray-400"
         >
           Simulate payment (dev)
