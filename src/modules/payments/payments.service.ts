@@ -5,7 +5,7 @@ import { env } from "../../config/env";
 import { AppError, NotFoundError, ValidationError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
 import { logger } from "../../lib/logger";
-import { type CapturedPayment, gateway } from "../../lib/payments";
+import { CONSOLE_KEY_SECRET, type CapturedPayment, gateway, signCheckout } from "../../lib/payments";
 import { platformFee, toPaise } from "../../lib/platformFee";
 import { prisma } from "../../lib/prisma";
 import { invalidateSearchCache } from "../../lib/searchCache";
@@ -277,4 +277,20 @@ export async function verifyPayment(
     throw new NotFoundError("Payment not found");
   }
   return view;
+}
+
+// Local-dev stand-in for the Checkout popup: signs what the console gateway
+// would sign and runs the ordinary verify path, so the signature check and
+// settlement are exactly the real ones. Owner-scoped like every payment read.
+// The route is only reachable with the console driver outside production.
+export async function devPay(driverId: string, paymentId: string): Promise<PaymentView> {
+  const row = await prisma.ridePayment.findFirst({ where: { id: paymentId, driverId }, select: { gatewayOrderId: true } });
+  if (!row) {
+    throw new NotFoundError("Payment not found");
+  }
+  const gatewayPaymentId = `pay_dev_${randomUUID()}`;
+  return verifyPayment(driverId, paymentId, {
+    gatewayPaymentId,
+    signature: signCheckout(row.gatewayOrderId, gatewayPaymentId, CONSOLE_KEY_SECRET),
+  });
 }

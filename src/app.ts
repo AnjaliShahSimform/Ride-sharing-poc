@@ -14,8 +14,11 @@ import { adminRouter } from "./modules/admin/admin.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { bookingsRouter } from "./modules/bookings/bookings.routes";
 import { inboxRouter } from "./modules/inbox/inbox.routes";
+import { paymentWebhookHandler } from "./modules/payments/payments.webhook";
+import { paymentsRouter } from "./modules/payments/payments.routes";
 import { ridesRouter } from "./modules/rides/rides.routes";
 import { vehiclesRouter } from "./modules/vehicles/vehicles.routes";
+import { asyncHandler } from "./lib/asyncHandler";
 import { logger } from "./lib/logger";
 
 export const app = express();
@@ -41,6 +44,15 @@ app.use(
 // before everything else so rejected traffic costs as little as possible.
 app.use(globalLimiter);
 app.use(cookieParser());
+// The payment webhook is signed over the EXACT raw bytes, so it must see the body
+// before express.json parses it. It is also mounted before the CSRF check on purpose
+// (the gateway sends no X-Requested-With header) and ends the request itself, so it
+// never reaches that check; the signature is its only credential.
+app.post(
+  "/api/payments/webhook",
+  express.raw({ type: "*/*", limit: "100kb" }),
+  asyncHandler(paymentWebhookHandler),
+);
 app.use(express.json());
 app.use(
   pinoHttp({
@@ -72,6 +84,7 @@ app.use(
 
 app.use("/api/auth", authRouter);
 app.use("/api/rides", ridesRouter);
+app.use("/api/ride-payments", paymentsRouter);
 app.use("/api/bookings", bookingsRouter);
 app.use("/api/notifications", inboxRouter);
 app.use("/api/vehicles", vehiclesRouter);

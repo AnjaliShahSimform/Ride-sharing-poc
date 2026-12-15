@@ -69,6 +69,9 @@ function parseVerifiedWebhook(rawBody: Buffer, signature: string | undefined, se
     !Number.isInteger(p?.amount) ||
     typeof p?.currency !== "string"
   ) {
+    // Signed by the gateway yet unusable: ignoring it silently could hide a changed payload shape
+    // (a paid order that never settles), so say so. The event name is the only thing logged.
+    logger.warn({ event: body.event }, "Ignoring a signed payment webhook with an incomplete payment entity");
     return { kind: "ignored" };
   }
   return {

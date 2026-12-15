@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { logger } from "../../src/lib/logger";
 import { PaymentGatewayError, ValidationError } from "../../src/lib/AppError";
 import {
   CONSOLE_KEY_ID,
@@ -58,6 +59,16 @@ describe("console gateway", () => {
   it("ignores other signed events", () => {
     const body = webhookBody("order.paid");
     expect(gateway.parseWebhook(body, signWebhookBody(body, CONSOLE_WEBHOOK_SECRET))).toEqual({ kind: "ignored" });
+  });
+
+  it("ignores, with a warning, a signed payment.captured whose entity is incomplete", () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const body = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: "pay_1" } } } }));
+    expect(gateway.parseWebhook(body, signWebhookBody(body, CONSOLE_WEBHOOK_SECRET))).toEqual({ kind: "ignored" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).toContain("payment.captured");
+    expect(JSON.stringify(warn.mock.calls[0])).not.toContain(CONSOLE_WEBHOOK_SECRET);
+    warn.mockRestore();
   });
 
   it("rejects a tampered body, a missing signature and a wrong-length signature", () => {
