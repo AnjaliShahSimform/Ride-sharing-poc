@@ -1,4 +1,4 @@
-import { BookingStatus, type Ride, RideStatus } from "@prisma/client";
+import { BookingStatus, type Prisma, type Ride, RideStatus } from "@prisma/client";
 import { env } from "../../config/env";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../lib/AppError";
 import { writeAuditLog } from "../../lib/auditLog";
@@ -43,43 +43,46 @@ function seatsFor(vehicle: { seatCapacity: number } | null, input: CreateRideInp
   return input.totalSeats;
 }
 
-async function createRideTransaction(driverId: string, input: CreateRideInput) {
-  return prisma.$transaction(async (tx) => {
-    // Vehicle first: the lock taken inside the check holds off a concurrent
-    // vehicle edit/review until this ride (and its snapshot) is committed.
-    const vehicle = input.vehicleId
-      ? await assertVehicleCanServeRide(tx, driverId, input.vehicleId, input.totalSeats)
-      : null;
-    const totalSeats = seatsFor(vehicle, input);
-    // The Ride's origin/destination columns and estimatedCost are denormalised
-    // copies of stop 0, stop n and the (0, n) price, kept for search.
-    const first = input.stops[0];
-    const last = input.stops[input.stops.length - 1];
-    const ride = await tx.ride.create({
-      data: {
-        driverId,
-        originLat: first.lat,
-        originLng: first.lng,
-        destLat: last.lat,
-        destLng: last.lng,
-        originLabel: first.label,
-        destLabel: last.label,
-        departureTime: input.departureTime,
-        totalSeats,
-        // Starts at totalSeats; afterwards a derived display value (free seats
-        // on the fullest stretch) that booking and cancel recompute under the
-        // Ride row lock. totalSeats itself never changes after creation.
-        seatsAvailable: totalSeats,
-        estimatedCost: input.estimatedCost,
-      },
-    });
-    await replaceRoute(tx, ride.id, input.stops, input.prices);
-    if (vehicle) {
-      await tx.rideVehicle.create({ data: { rideId: ride.id, ...vehicleSnapshot(vehicle) } });
-    }
-    await writeAuditLog(tx, "Ride", ride.id, "CREATED", driverId, vehicle ? { vehicleId: vehicle.id } : undefined);
-    return tx.ride.findUniqueOrThrow({ where: { id: ride.id }, include: routeInclude });
+// The body of ride creation, runnable inside a caller's transaction so the
+// payments module can create the ride in the same transaction that settles
+// the platform-fee payment.
+export async function createRideWithin(tx: Prisma.TransactionClient, driverId: string, input: CreateRideInput) {
+  // Vehicle first: the lock taken inside the check holds off a concurrent
+  // vehicle edit/review until this ride (and its snapshot) is committed.
+  const vehicle = input.vehicleId ? await assertVehicleCanServeRide(tx, driverId, input.vehicleId, input.totalSeats) : null;
+  const totalSeats = seatsFor(vehicle, input);
+  // The Ride's origin/destination columns and estimatedCost are denormalised
+  // copies of stop 0, stop n and the (0, n) price, kept for search.
+  const first = input.stops[0];
+  const last = input.stops[input.stops.length - 1];
+  const ride = await tx.ride.create({
+    data: {
+      driverId,
+      originLat: first.lat,
+      originLng: first.lng,
+      destLat: last.lat,
+      destLng: last.lng,
+      originLabel: first.label,
+      destLabel: last.label,
+      departureTime: input.departureTime,
+      totalSeats,
+      // Starts at totalSeats; afterwards a derived display value (free seats
+      // on the fullest stretch) that booking and cancel recompute under the
+      // Ride row lock. totalSeats itself never changes after creation.
+      seatsAvailable: totalSeats,
+      estimatedCost: input.estimatedCost,
+    },
   });
+  await replaceRoute(tx, ride.id, input.stops, input.prices);
+  if (vehicle) {
+    await tx.rideVehicle.create({ data: { rideId: ride.id, ...vehicleSnapshot(vehicle) } });
+  }
+  await writeAuditLog(tx, "Ride", ride.id, "CREATED", driverId, vehicle ? { vehicleId: vehicle.id } : undefined);
+  return tx.ride.findUniqueOrThrow({ where: { id: ride.id }, include: routeInclude });
+}
+
+function createRideTransaction(driverId: string, input: CreateRideInput) {
+  return prisma.$transaction((tx) => createRideWithin(tx, driverId, input));
 }
 
 export function createRide(driverId: string, input: CreateRideInput) {
