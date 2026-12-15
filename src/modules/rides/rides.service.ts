@@ -293,7 +293,7 @@ export async function getMyRides(driverId: string, query: PageQuery) {
 // until this transaction commits or rolls back, instead of racing it.
 async function editRideTransaction(driverId: string, rideId: string, input: CreateRideInput) {
   return prisma.$transaction(async (tx) => {
-    const ride = await tx.ride.findUnique({ where: { id: rideId } });
+    const ride = await tx.ride.findUnique({ where: { id: rideId }, include: { vehicle: true } });
     if (!ride) {
       throw new NotFoundError("Ride not found");
     }
@@ -302,6 +302,12 @@ async function editRideTransaction(driverId: string, rideId: string, input: Crea
     }
     if (ride.status !== RideStatus.SCHEDULED) {
       throw new ConflictError(`Ride is already ${ride.status.toLowerCase()}`);
+    }
+    // A ride's vehicle (and so its seats) is fixed at posting: the driver's
+    // platform fee was paid for that vehicle's seats. Checked before the
+    // updateMany below so a refusal writes nothing.
+    if (input.vehicleId !== undefined && input.vehicleId !== ride.vehicle?.vehicleId) {
+      throw new ConflictError("A ride's vehicle can't be changed. Cancel this ride and post a new one.");
     }
 
     const first = input.stops[0];
