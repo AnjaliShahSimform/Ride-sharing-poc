@@ -60,7 +60,7 @@ export const globalLimiter = createLimiter({
     req.path.startsWith("/api-docs") ||
     // Gateway-to-server callback: every delivery comes from the gateway's few IPs,
     // so counting by IP could lock out real payment confirmations. The signature is the control.
-    req.path.startsWith("/api/payments/webhook"),
+    req.path === "/api/payments/webhook",
 });
 
 // Per-route overrides. Each is stricter than the global limit on the routes
