@@ -1,6 +1,17 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { apiFetch, ApiError } from "../lib/api";
+import { formatPrice } from "../lib/fare";
+import {
+  createRidePayment,
+  devPay,
+  fetchFeeQuote,
+  getRidePayment,
+  openCheckout,
+  verifyRidePayment,
+  type PaymentView,
+} from "../lib/payments";
+import { PlatformFeeNotice } from "../components/PlatformFeeNotice";
 import { LocationPicker, type LocationValue } from "../components/LocationPicker";
 import { StopsPriceEditor } from "../components/StopsPriceEditor";
 import { VehicleSelect } from "../components/VehicleSelect";
@@ -8,6 +19,11 @@ import { buildRouteBody } from "../lib/stops";
 import type { Vehicle } from "../lib/vehicleTypes";
 
 const emptyLocation: LocationValue = { label: "", lat: "", lng: "" };
+
+// After the driver approves a UPI request the payment can stay CREATED for a
+// while; check every 3 s for up to 2 minutes.
+const POLL_INTERVAL_MS = 3000;
+const POLL_MAX_ATTEMPTS = 40;
 
 export function PostRidePage() {
   const [origin, setOrigin] = useState<LocationValue>(emptyLocation);
@@ -22,7 +38,28 @@ export function PostRidePage() {
   const [error, setError] = useState<string | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
+  // The payment in progress and the exact ride body it was created for: a
+  // second submit with an identical body reuses it instead of creating another.
+  const [payment, setPayment] = useState<{ view: PaymentView; body: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [refundNotice, setRefundNotice] = useState<string | null>(null);
+  const mounted = useRef(true);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const { data: quote } = useQuery({
+    queryKey: ["ride-payment-fee", vehicleId],
+    queryFn: () => fetchFeeQuote(vehicleId),
+    enabled: Boolean(vehicleId),
+    retry: false,
+  });
 
   function useCurrentLocation() {
     setGeoError(null);
@@ -43,26 +80,104 @@ export function PostRidePage() {
     );
   }
 
+  function fail(err: unknown) {
+    if (!mounted.current) return;
+    setError(err instanceof Error ? err.message : "Something went wrong");
+  }
+
+  // What the server says about the payment decides what the driver sees next.
+  async function handleResult(view: PaymentView) {
+    if (!mounted.current) return;
+    setPayment((current) => (current ? { ...current, view } : current));
+    if (view.status === "RIDE_CREATED") {
+      navigate("/rides/mine");
+    } else if (view.status === "REFUND_PENDING" || view.status === "REFUNDED") {
+      setRefundNotice(
+        `Your payment was received but the ride could not be posted (${view.failureReason ?? "unknown reason"}). It is being refunded.`,
+      );
+    } else if (view.status === "EXPIRED") {
+      setError("This payment expired before it was completed. Please try again.");
+    } else {
+      await pollUntilSettled(view.id);
+    }
+  }
+
+  async function pollUntilSettled(id: string) {
+    setWaiting(true);
+    try {
+      for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        if (!mounted.current) return;
+        const view = await getRidePayment(id);
+        if (!mounted.current) return;
+        if (view.status !== "CREATED") {
+          setWaiting(false);
+          await handleResult(view);
+          return;
+        }
+      }
+      setError("We're still waiting for your payment to be confirmed. Check My rides in a minute before paying again.");
+    } catch (err) {
+      fail(err);
+    } finally {
+      if (mounted.current) setWaiting(false);
+    }
+  }
+
+  // Runs a step after the payment window or the dev button: verify/dev-pay,
+  // then act on the result.
+  async function settle(step: () => Promise<PaymentView>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await handleResult(await step());
+    } catch (err) {
+      fail(err);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setRefundNotice(null);
     const route = buildRouteBody(origin, dest, stopovers, prices);
     if (!route.ok) {
       setError(route.error);
       return;
     }
+    const body = {
+      ...route.body,
+      departureTime: new Date(departureTime).toISOString(),
+      ...(vehicleId && { vehicleId }),
+    };
+    const key = JSON.stringify(body);
+    setBusy(true);
     try {
-      await apiFetch("/api/rides", {
-        method: "POST",
-        body: {
-          ...route.body,
-          departureTime: new Date(departureTime).toISOString(),
-          ...(vehicleId && { vehicleId }),
+      let current = payment && payment.body === key && payment.view.status === "CREATED" ? payment : null;
+      if (!current) {
+        current = { view: await createRidePayment(body), body: key };
+        if (!mounted.current) return;
+        setPayment(current);
+      }
+      const { checkout, id } = current.view;
+      if (!checkout || checkout.driver === "console") {
+        // Nothing to open: the dev button (console driver) completes it.
+        return;
+      }
+      await openCheckout(checkout, {
+        onPaid: (r) => void settle(() => verifyRidePayment(id, r)),
+        onDismiss: () => {
+          if (mounted.current) setBusy(false);
         },
       });
-      navigate("/rides/mine");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong");
+      fail(err);
+    } finally {
+      // While Checkout is open the driver can dismiss it and pay again, so the
+      // button is usable as soon as the window is up.
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -111,6 +226,7 @@ export function PostRidePage() {
             className={inputClass}
           />
         </label>
+        <PlatformFeeNotice vehicleId={vehicleId} />
         <label className={labelClass}>
           Departure time
           <input
@@ -128,12 +244,33 @@ export function PostRidePage() {
           </p>
         </div>
       </div>
+      {refundNotice && (
+        <p role="status" className="mt-4 rounded-md bg-yellow-50 px-3 py-2 text-sm text-yellow-800">
+          {refundNotice}
+        </p>
+      )}
+      {waiting && (
+        <p role="status" className="mt-4 text-sm text-gray-600">
+          Waiting for your UPI approval…
+        </p>
+      )}
       <button
         type="submit"
-        className="mt-6 w-full rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+        disabled={busy || waiting}
+        className="mt-6 w-full rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:bg-gray-400"
       >
-        Post ride
+        {quote ? `Pay ${formatPrice(quote.amount)} and post ride` : "Post ride"}
       </button>
+      {payment?.view.status === "CREATED" && payment.view.checkout?.driver === "console" && (
+        <button
+          type="button"
+          disabled={busy || waiting}
+          onClick={() => void settle(() => devPay(payment.view.id))}
+          className="mt-2 w-full rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:text-gray-400"
+        >
+          Simulate payment (dev)
+        </button>
+      )}
     </form>
   );
 }
