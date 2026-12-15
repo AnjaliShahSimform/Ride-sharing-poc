@@ -294,3 +294,36 @@ export async function devPay(driverId: string, paymentId: string): Promise<Payme
     signature: signCheckout(row.gatewayOrderId, gatewayPaymentId, CONSOLE_KEY_SECRET),
   });
 }
+
+const ABANDONED_AFTER_MS = 24 * 3600 * 1000;
+// A REFUND_PENDING row younger than this may still be in the hands of the
+// request (or webhook) that created it; the sweep only picks up older ones.
+const REFUND_RETRY_AFTER_MS = 60 * 1000;
+
+// Background housekeeping. CREATED payments nobody paid within 24 h become
+// EXPIRED (a late capture is still honoured: settlement accepts EXPIRED rows).
+// REFUND_PENDING payments left over from a failed gateway call are retried; a
+// failure is logged and leaves the row for the next sweep. Only REFUND_PENDING
+// rows are ever refunded: the fee is otherwise non-refundable.
+export async function sweepPayments(now: Date = new Date()): Promise<{ expired: number; refunded: number }> {
+  const { count: expired } = await prisma.ridePayment.updateMany({
+    where: { status: "CREATED", createdAt: { lt: new Date(now.getTime() - ABANDONED_AFTER_MS) } },
+    data: { status: "EXPIRED" },
+  });
+
+  const due = await prisma.ridePayment.findMany({
+    where: { status: "REFUND_PENDING", updatedAt: { lt: new Date(now.getTime() - REFUND_RETRY_AFTER_MS) } },
+    orderBy: { updatedAt: "asc" },
+    select: { id: true },
+  });
+  let refunded = 0;
+  for (const { id } of due) {
+    try {
+      await issueRefund(id);
+      refunded += 1;
+    } catch (err) {
+      logger.error({ err, paymentId: id }, "Refund retry failed; will retry next sweep");
+    }
+  }
+  return { expired, refunded };
+}
