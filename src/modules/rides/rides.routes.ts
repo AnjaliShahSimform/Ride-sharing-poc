@@ -14,6 +14,7 @@ import {
   getMyRidesHandler,
   searchRidesHandler,
 } from "./rides.controller";
+import { refuseWhenFeeRequired } from "../payments/payments.routes";
 import { createRideSchema, searchRidesQuerySchema } from "./rides.schemas";
 
 export const ridesRouter = Router();
@@ -119,7 +120,7 @@ ridesRouter.use(requireAuth, writeLimiter);
  *       409: { description: Vehicle not approved, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  *       429: { description: "Too many write requests (20 per minute per user, shared by every POST/PATCH/PUT/DELETE endpoint)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
  */
-ridesRouter.post("/", requireRole("DRIVER"), validateBody(createRideSchema), asyncHandler(createRideHandler));
+ridesRouter.post("/", requireRole("DRIVER"), refuseWhenFeeRequired, validateBody(createRideSchema), asyncHandler(createRideHandler));
 
 /**
  * @swagger

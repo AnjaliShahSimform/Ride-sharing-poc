@@ -566,6 +566,8 @@ async function main() {
     }),
   });
   await prisma.booking.deleteMany({ where: { ride: { driverId: { in: seededDriverIds } } } });
+  // Payments first: RidePayment.rideId is SetNull, so deleting the rides before them would orphan the rows.
+  await prisma.ridePayment.deleteMany({ where: { driverId: { in: seededDriverIds } } });
   await prisma.ride.deleteMany({ where: { driverId: { in: seededDriverIds } } }); // cascades RideVehicle, RideStop, RidePrice
   await prisma.vehicle.deleteMany({ where: { ownerId: { in: seededDriverIds } } }); // cascades VehicleDocument
 
@@ -705,6 +707,25 @@ async function main() {
   await prisma.rideStop.createMany({ data: stopRows });
   await prisma.ridePrice.createMany({ data: priceRows });
   await prisma.rideVehicle.createMany({ data: snapshotRows });
+  // Seeded rides count as already paid, like the migration's backfill: one mock RIDE_CREATED
+  // payment per ride (the default PLATFORM_FEE_PER_SEAT of 10), so each ride has its fee row.
+  const seededRatePerSeat = new Prisma.Decimal("10.00");
+  const snapshotVehicleByRide = new Map(snapshotRows.map((row) => [row.rideId, row.vehicleId]));
+  const paymentRows: Prisma.RidePaymentCreateManyInput[] = rideRows.map((ride) => {
+    const rideId = ride.id as string;
+    return {
+      driverId: ride.driverId,
+      rideId,
+      vehicleId: snapshotVehicleByRide.get(rideId) ?? null,
+      seats: ride.totalSeats,
+      ratePerSeat: seededRatePerSeat,
+      amount: seededRatePerSeat.times(ride.totalSeats),
+      status: "RIDE_CREATED",
+      gatewayOrderId: `mock_${rideId}`,
+      paidAt: new Date(),
+    };
+  });
+  await prisma.ridePayment.createMany({ data: paymentRows });
   await prisma.booking.createMany({ data: bookingRows });
   await prisma.auditLog.createMany({ data: auditRows });
 

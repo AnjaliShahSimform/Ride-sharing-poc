@@ -19,7 +19,7 @@ const ride: EditableRide = {
   departureTime: "2027-01-01T06:00:00.000Z",
   totalSeats: 4,
   estimatedCost: "1300.00",
-  vehicle: { vehicleId: "veh-1" },
+  vehicle: { vehicleId: "veh-1", make: "Maruti", model: "Ertiga", plate: "GJ01AB1234" },
   stops: [
     { id: "s0", position: 0, label: "Ahmedabad", lat: 23.0225, lng: 72.5714 },
     { id: "s1", position: 1, label: "Vadodara", lat: 22.3072, lng: 73.1812 },
@@ -32,24 +32,11 @@ const ride: EditableRide = {
   ],
 };
 
-const vehicle = {
-  id: "veh-1",
-  make: "Maruti",
-  model: "Ertiga",
-  colour: "White",
-  plateNumber: "GJ01AB1234",
-  seatCapacity: 4,
-  status: "APPROVED",
-};
-
 afterEach(() => vi.restoreAllMocks());
 
 describe("EditRideForm", () => {
   it("is seeded from the ride's stops and prices and submits the same shapes", async () => {
-    const spy = vi.spyOn(api, "apiFetch").mockImplementation((async (url: string) => {
-      if (url === "/api/vehicles/mine") return [vehicle];
-      return { id: "ride-1" };
-    }) as never);
+    const spy = vi.spyOn(api, "apiFetch").mockImplementation((async () => ({ id: "ride-1" })) as never);
     const onSaved = vi.fn();
     const user = userEvent.setup();
     render(
@@ -84,5 +71,44 @@ describe("EditRideForm", () => {
       { fromPosition: 1, toPosition: 2, price: "1000.00" },
     ]);
     expect(body.vehicleId).toBe("veh-1");
+    expect(body).not.toHaveProperty("totalSeats");
+  });
+
+  it("shows the ride's vehicle as read-only text, with no vehicle picker", () => {
+    const spy = vi.spyOn(api, "apiFetch").mockImplementation((async () => ({ id: "ride-1" })) as never);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <EditRideForm ride={ride} onSaved={() => {}} onCancel={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("Maruti Ertiga (GJ01AB1234)")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Vehicle")).not.toBeInTheDocument();
+    // the vehicle list is never fetched
+    expect(spy.mock.calls.some(([url]) => url === "/api/vehicles/mine")).toBe(false);
+  });
+
+  it("sends totalSeats for a ride without a vehicle", async () => {
+    const spy = vi.spyOn(api, "apiFetch").mockImplementation((async () => ({ id: "ride-1" })) as never);
+    const onSaved = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <EditRideForm ride={{ ...ride, vehicle: null }} onSaved={onSaved} onCancel={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const call = spy.mock.calls.find(([url]) => url === "/api/rides/ride-1");
+    const body = (call?.[1] as { body: Record<string, unknown> }).body;
+    expect(body.totalSeats).toBe(4);
+    expect(body).not.toHaveProperty("vehicleId");
   });
 });

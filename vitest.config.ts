@@ -20,6 +20,8 @@ export default defineConfig({
       // Signups in the existing suite use the API straight away; the gate and
       // the SMS send are off for it by design.
       REQUIRE_PHONE_VERIFICATION: "false",
+      // The existing suite posts rides without paying the driver platform fee.
+      REQUIRE_PLATFORM_FEE: "false",
     },
     fileParallelism: false, // integration tests share one real database
     exclude: [...configDefaults.exclude, "web/**"],

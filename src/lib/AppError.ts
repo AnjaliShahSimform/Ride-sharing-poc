@@ -67,3 +67,18 @@ export class ServiceUnavailableError extends AppError {
     super(503, message);
   }
 }
+
+// The driver has not paid the platform fee for this ride (or the payment is not
+// confirmed yet).
+export class PaymentRequiredError extends AppError {
+  constructor(message = "Pay the platform fee to post a ride") {
+    super(402, message);
+  }
+}
+
+// The payment gateway failed or was unreachable (the cause is logged).
+export class PaymentGatewayError extends AppError {
+  constructor(message = "We couldn't reach the payment service. Please try again in a moment.") {
+    super(502, message);
+  }
+}

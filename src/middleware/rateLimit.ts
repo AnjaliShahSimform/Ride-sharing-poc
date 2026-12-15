@@ -55,7 +55,12 @@ export const globalLimiter = createLimiter({
   name: "global",
   windowMs: env.RATE_LIMIT_WINDOW_MS,
   max: env.RATE_LIMIT_MAX,
-  skip: (req) => req.path === "/health" || req.path.startsWith("/api-docs"),
+  skip: (req) =>
+    req.path === "/health" ||
+    req.path.startsWith("/api-docs") ||
+    // Gateway-to-server callback: every delivery comes from the gateway's few IPs,
+    // so counting by IP could lock out real payment confirmations. The signature is the control.
+    req.path === "/api/payments/webhook",
 });
 
 // Per-route overrides. Each is stricter than the global limit on the routes
@@ -72,6 +77,8 @@ export const refreshLimiter = createLimiter({ name: "refresh", windowMs: 60 * 10
 export const signupLimiter = createLimiter({ name: "signup", windowMs: 60 * 60 * 1000, max: 5 });
 export const bookingLimiter = createLimiter({ name: "booking", windowMs: 60 * 1000, max: 10, key: "user" });
 export const searchLimiter = createLimiter({ name: "search", windowMs: 60 * 1000, max: 60, key: "user" });
+// Opening a gateway order is a call to a paid third party.
+export const paymentLimiter = createLimiter({ name: "payment", windowMs: 60 * 1000, max: 10, key: "user" });
 export const uploadLimiter = createLimiter({ name: "vehicleUpload", windowMs: 60 * 60 * 1000, max: 20, key: "user" });
 // Verify + resend. The 5-attempt cap and hourly send cap in the DB are the real
 // controls; this just stops a hammering client before it reaches the database.

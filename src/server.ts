@@ -20,6 +20,13 @@ if (!env.REQUIRE_APPROVED_VEHICLE) {
   logger.warn("REQUIRE_APPROVED_VEHICLE=false: rides can be posted without an approved vehicle");
 }
 
+if (!env.REQUIRE_PLATFORM_FEE) {
+  logger.warn("REQUIRE_PLATFORM_FEE=false: rides can be posted without paying the platform fee");
+}
+if (env.PAYMENT_DRIVER === "console" && env.NODE_ENV === "production") {
+  logger.warn("PAYMENT_DRIVER=console in production: platform fee payments are simulated, no money is collected");
+}
+
 if (!env.REQUIRE_PHONE_VERIFICATION) {
   logger.warn("REQUIRE_PHONE_VERIFICATION=false: accounts are not required to verify their phone");
 }

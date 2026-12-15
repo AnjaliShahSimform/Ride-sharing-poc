@@ -3,7 +3,6 @@ import { apiFetch, ApiError } from "../lib/api";
 import { buildRouteBody, pairKey, type RidePriceDto, type RideStopDto } from "../lib/stops";
 import { LocationPicker, type LocationValue } from "./LocationPicker";
 import { StopsPriceEditor } from "./StopsPriceEditor";
-import { VehicleSelect } from "./VehicleSelect";
 
 export interface EditableRide {
   id: string;
@@ -19,7 +18,7 @@ export interface EditableRide {
   // Ordered by position; absent only on rides from before stopovers existed.
   stops?: RideStopDto[];
   prices?: RidePriceDto[];
-  vehicle?: { vehicleId: string } | null;
+  vehicle?: { vehicleId: string; make: string; model: string; plate: string } | null;
 }
 
 interface EditRideFormProps {
@@ -67,10 +66,6 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
   const [stopovers, setStopovers] = useState<LocationValue[]>(seed.stopovers);
   const [prices, setPrices] = useState<Record<string, string>>(seed.prices);
   const [departureTime, setDepartureTime] = useState(toDatetimeLocalValue(ride.departureTime));
-  const [vehicleId, setVehicleId] = useState(ride.vehicle?.vehicleId ?? "");
-  // The seats are the vehicle's capacity: the ride's current count until another
-  // vehicle is chosen, then that vehicle's.
-  const [seats, setSeats] = useState(ride.totalSeats);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -89,9 +84,10 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
         body: {
           ...route.body,
           departureTime: new Date(departureTime).toISOString(),
-          // With a vehicle the server sets the seats; without one (only while the
-          // vehicle requirement is off) it needs the existing count.
-          ...(vehicleId ? { vehicleId } : { totalSeats: ride.totalSeats }),
+          // A ride's vehicle can't be changed once posted, but the shared schema still
+          // requires it, so send the ride's own. Without one (only while the vehicle
+          // requirement is off) the server needs the existing seat count.
+          ...(ride.vehicle ? { vehicleId: ride.vehicle.vehicleId } : { totalSeats: ride.totalSeats }),
         },
       });
       onSaved();
@@ -122,17 +118,14 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
         prices={prices}
         onPricesChange={setPrices}
       />
-      <label className={labelClass}>
-        Vehicle
-        <VehicleSelect
-          value={vehicleId}
-          onChange={(id, selected) => {
-            setVehicleId(id);
-            setSeats(selected ? selected.seatCapacity : ride.totalSeats);
-          }}
-          className={inputClass}
-        />
-      </label>
+      {ride.vehicle && (
+        <div className={labelClass}>
+          Vehicle
+          <p className="mt-1 rounded-md bg-gray-50 px-3 py-1.5 text-sm text-gray-700">
+            {ride.vehicle.make} {ride.vehicle.model} ({ride.vehicle.plate})
+          </p>
+        </div>
+      )}
       <label className={labelClass}>
         Departure time
         <input
@@ -145,7 +138,7 @@ export function EditRideForm({ ride, onSaved, onCancel }: EditRideFormProps) {
       </label>
       <div className={labelClass}>
         Seats
-        <p className="mt-1 rounded-md bg-gray-50 px-3 py-1.5 text-sm text-gray-700">{seats} (set by the vehicle)</p>
+        <p className="mt-1 rounded-md bg-gray-50 px-3 py-1.5 text-sm text-gray-700">{ride.totalSeats} (set by the vehicle)</p>
       </div>
       <div className="flex gap-2">
         <button
