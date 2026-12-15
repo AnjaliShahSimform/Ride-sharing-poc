@@ -7,7 +7,7 @@ import { z } from "zod";
 // win since dotenv defaults to never clobbering existing env vars).
 dotenv.config({ override: true });
 
-const envSchema = z.object({
+const baseEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "local", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
@@ -132,11 +132,44 @@ const envSchema = z.object({
   S3_ACCESS_KEY: z.string().optional().transform((v) => v || undefined),
   S3_SECRET_KEY: z.string().optional().transform((v) => v || undefined),
   S3_REGION: z.string().min(1).default("us-east-1"),
+  // Driver platform fee: a driver pays seatCapacity x PLATFORM_FEE_PER_SEAT before
+  // a ride is posted. Unset REQUIRE_PLATFORM_FEE means "on"; only vitest.config.ts
+  // sets "false" (the existing suite posts rides without paying). Never turn it off
+  // in production — server.ts warns if it is. The rate is rupees as a decimal
+  // string (never a float) and is a placeholder until the real fee is decided.
+  REQUIRE_PLATFORM_FEE: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === "true")),
+  PLATFORM_FEE_PER_SEAT: z
+    .string()
+    .regex(/^\d+(\.\d{1,2})?$/, "PLATFORM_FEE_PER_SEAT must be a rupee amount with at most 2 decimals")
+    .refine((v) => Number(v) > 0, "PLATFORM_FEE_PER_SEAT must be greater than 0")
+    .default("10"),
+  // "console" fakes the gateway (local dev, no account); "razorpay" needs the three
+  // RAZORPAY_* vars (checked below, so the server refuses to boot without them).
+  PAYMENT_DRIVER: z.enum(["console", "razorpay"]).default("console"),
+  RAZORPAY_KEY_ID: z.string().optional().transform((v) => v || undefined),
+  RAZORPAY_KEY_SECRET: z.string().optional().transform((v) => v || undefined),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),
   // How long after a ride's departure the background job closes it out (rides
   // have no end time): completed if it had confirmed riders, otherwise
   // cancelled as expired. Must stay > 0.
   AUTO_COMPLETE_AFTER_HOURS: z.coerce.number().positive().default(12),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+});
+
+const envSchema = baseEnvSchema.superRefine((value, ctx) => {
+  if (value.PAYMENT_DRIVER !== "razorpay") return;
+  for (const key of ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"] as const) {
+    if (!value[key]) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `${key} is required when PAYMENT_DRIVER=razorpay`,
+      });
+    }
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -153,5 +186,6 @@ export const env = {
   IN_APP_NOTIFICATIONS_ENABLED: parsed.data.IN_APP_NOTIFICATIONS_ENABLED ?? true,
   REQUIRE_APPROVED_VEHICLE: parsed.data.REQUIRE_APPROVED_VEHICLE ?? true,
   REQUIRE_PHONE_VERIFICATION: parsed.data.REQUIRE_PHONE_VERIFICATION ?? true,
+  REQUIRE_PLATFORM_FEE: parsed.data.REQUIRE_PLATFORM_FEE ?? true,
   REDIS_URL: parsed.data.REDIS_ENABLED === false ? undefined : parsed.data.REDIS_URL,
 };

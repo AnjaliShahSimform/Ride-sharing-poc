@@ -54,6 +54,7 @@ model User {
   phoneVerifiedAt   DateTime?
   phoneVerification PhoneVerification?
   notifications     Notification[]
+  ridePayments      RidePayment[]
   createdAt         DateTime           @default(now())
 }
 
@@ -128,10 +129,49 @@ model Ride {
   vehicle        RideVehicle?
   stops          RideStop[]
   prices         RidePrice[]
+  payment        RidePayment?
 
   @@index([departureTime])
   @@index([originLat, originLng])
   @@index([destLat, destLng])
+}
+
+enum RidePaymentStatus {
+  CREATED
+  RIDE_CREATED
+  REFUND_PENDING
+  REFUNDED
+  EXPIRED
+}
+
+// The platform fee a driver pays before a ride is posted (src/modules/payments/).
+// One row per gateway order. `payload` holds the ride request as submitted, so the
+// ride can be created once the payment is confirmed; `vehicleId` is deliberately a
+// plain column (no FK) so a deleted vehicle never blocks or erases the money record.
+// `rideId` is set when the ride is created and nulled if the ride is ever deleted.
+model RidePayment {
+  id               String            @id @default(uuid())
+  driverId         String
+  driver           User              @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  vehicleId        String?
+  seats            Int
+  ratePerSeat      Decimal           @db.Decimal(10, 2)
+  amount           Decimal           @db.Decimal(10, 2)
+  currency         String            @default("INR")
+  payload          Json?
+  status           RidePaymentStatus @default(CREATED)
+  gatewayOrderId   String            @unique
+  gatewayPaymentId String?           @unique
+  gatewayRefundId  String?
+  rideId           String?           @unique
+  ride             Ride?             @relation(fields: [rideId], references: [id], onDelete: SetNull)
+  failureReason    String?
+  createdAt        DateTime          @default(now())
+  paidAt           DateTime?
+  updatedAt        DateTime          @updatedAt
+
+  @@index([status, createdAt])
+  @@index([driverId])
 }
 
 model Booking {

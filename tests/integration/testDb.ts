@@ -10,6 +10,7 @@ export async function resetDb() {
   // at it. Refuse before any deleteMany unless the target is local.
   assertLocalDatabase(env.DATABASE_URL);
   await prisma.booking.deleteMany();
+  await prisma.ridePayment.deleteMany();
   await prisma.ride.deleteMany();
   await prisma.auditLog.deleteMany();
   await prisma.outboxEvent.deleteMany();

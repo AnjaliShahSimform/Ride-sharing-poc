@@ -75,6 +75,17 @@ services:
         sync: false
       - key: TWILIO_FROM
         sync: false
+      # Driver platform fee, paid through Razorpay before a ride is posted.
+      - key: PAYMENT_DRIVER
+        value: razorpay
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: PLATFORM_FEE_PER_SEAT
+        sync: false # rupees per seat of the vehicle's capacity, e.g. 10
   - type: web
     name: ride-sharing-poc-web
     runtime: static
