@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "../../src/config/env";
 import { ConflictError, ForbiddenError, NotFoundError, PaymentGatewayError, ValidationError } from "../../src/lib/AppError";
+import { logger } from "../../src/lib/logger";
 import { gateway } from "../../src/lib/payments";
 import { prisma } from "../../src/lib/prisma";
 import {
@@ -195,6 +196,41 @@ describe("settleCaptured", () => {
     expect((await auditActions(view.id)).filter((a) => a === "PAID")).toHaveLength(1);
   });
 
+  it("logs an error, and changes nothing, when a different payment is captured on a settled order", async () => {
+    const { view } = await paymentWithVehicle();
+    await settleCaptured(captured(view, "pay_first"));
+    const before = await prisma.ridePayment.findUniqueOrThrow({ where: { id: view.id } });
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
+    const again = await settleCaptured(captured(view, "pay_second"));
+
+    expect(again?.status).toBe("RIDE_CREATED");
+    expect(await prisma.ridePayment.findUniqueOrThrow({ where: { id: view.id } })).toEqual(before);
+    expect(await prisma.ride.count()).toBe(1);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ridePaymentId: view.id,
+        orderId: view.checkout?.orderId,
+        gatewayPaymentId: "pay_first",
+        duplicatePaymentId: "pay_second",
+        amountPaise: 4000,
+        status: "RIDE_CREATED",
+      }),
+      expect.stringMatching(/manual refund/i),
+    );
+  });
+
+  it("does not log an error when the same payment id is delivered again", async () => {
+    const { view } = await paymentWithVehicle();
+    await settleCaptured(captured(view, "pay_first"));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
+    await settleCaptured(captured(view, "pay_first"));
+
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it("makes exactly one ride when verify and the webhook race", async () => {
     const { driver, view } = await paymentWithVehicle();
     const paid = payFor(view);
@@ -248,6 +284,18 @@ describe("settleCaptured", () => {
     const settled = await settleCaptured(captured(view));
 
     expect(settled?.status).toBe("REFUNDED");
+    expect(await prisma.ride.count()).toBe(0);
+  });
+
+  it("refunds when the vehicle's capacity changed after the fee was paid, even if it was re-approved", async () => {
+    const { vehicle, view } = await paymentWithVehicle(4);
+    // A capacity edit sends the vehicle back to PENDING; an admin approves it again.
+    await prisma.vehicle.update({ where: { id: vehicle.id }, data: { seatCapacity: 7, status: "APPROVED" } });
+
+    const settled = await settleCaptured(captured(view));
+
+    expect(settled?.status).toBe("REFUNDED");
+    expect(settled?.failureReason).toMatch(/totalSeats/);
     expect(await prisma.ride.count()).toBe(0);
   });
 

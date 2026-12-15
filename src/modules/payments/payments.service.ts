@@ -167,12 +167,31 @@ export async function settleCaptured(
       const current = await lockPayment(tx, id);
       // Gone (its driver was deleted) or already decided: nothing to do.
       if (!current || SETTLED.has(current.status)) {
+        // The same payment delivered again is normal; a different one means a
+        // second charge on an order that is already settled. Not auto-refunded
+        // (owner's decision pending): logged so someone can refund it by hand.
+        if (current?.gatewayPaymentId && current.gatewayPaymentId !== c.paymentId) {
+          logger.error(
+            {
+              ridePaymentId: current.id,
+              orderId: c.orderId,
+              gatewayPaymentId: current.gatewayPaymentId,
+              duplicatePaymentId: c.paymentId,
+              amountPaise: c.amountPaise,
+              status: current.status,
+            },
+            "Second payment captured on an already settled order; needs a manual refund",
+          );
+        }
         return { row: current, created: false };
       }
       if (checkAmount && (c.amountPaise !== toPaise(current.amount) || c.currency !== current.currency)) {
         throw new ValidationError("Paid amount did not match");
       }
-      const ride = await createRideWithin(tx, current.driverId, rideInputFrom(current));
+      // totalSeats pins the seats the fee was paid for: if the vehicle's capacity
+      // has changed since (even re-approved) the check inside createRideWithin
+      // throws a ValidationError, i.e. a business failure -> refund.
+      const ride = await createRideWithin(tx, current.driverId, { ...rideInputFrom(current), totalSeats: current.seats });
       const paid = await tx.ridePayment.update({
         where: { id },
         data: { status: "RIDE_CREATED", rideId: ride.id, gatewayPaymentId: c.paymentId, paidAt: new Date() },
