@@ -38,6 +38,19 @@ describe("editRide and the vehicle", () => {
     expect(after.estimatedCost.toString()).toBe("700");
   });
 
+  it("keeps the ride's seats when the vehicle's capacity changed and was re-approved", async () => {
+    const { driver, a, ride } = await setup();
+    // A capacity edit sends the vehicle back to PENDING; an admin approves it again.
+    await prisma.vehicle.update({ where: { id: a.id }, data: { seatCapacity: 7, status: "APPROVED" } });
+
+    await editRide(driver.id, ride.id, rideInput({ vehicleId: a.id, totalSeats: undefined, estimatedCost: "700.00" }));
+
+    const after = await prisma.ride.findUniqueOrThrow({ where: { id: ride.id } });
+    expect(after.totalSeats).toBe(4);
+    expect(after.seatsAvailable).toBe(4);
+    expect(after.estimatedCost.toString()).toBe("700");
+  });
+
   it("still edits a ride that has no vehicle", async () => {
     const driver = await makeDriver();
     const ride = await createRide(driver.id, rideInput());

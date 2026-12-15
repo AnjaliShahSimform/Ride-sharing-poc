@@ -68,7 +68,8 @@ export async function createRideWithin(tx: Prisma.TransactionClient, driverId: s
       totalSeats,
       // Starts at totalSeats; afterwards a derived display value (free seats
       // on the fullest stretch) that booking and cancel recompute under the
-      // Ride row lock. totalSeats itself never changes after creation.
+      // Ride row lock. totalSeats itself never changes after creation of a ride
+      // with a vehicle (editRide keeps it).
       seatsAvailable: totalSeats,
       estimatedCost: input.estimatedCost,
     },
@@ -335,14 +336,23 @@ async function editRideTransaction(driverId: string, rideId: string, input: Crea
       throw new ConflictError("Cannot edit a ride with confirmed bookings — cancel and repost instead");
     }
 
-    // Seats come from the vehicle, whose lock must be taken AFTER the Ride lock
-    // above (order Ride -> Vehicle), so they are written here, not in the
-    // updateMany. Safe to reset seatsAvailable outright: no confirmed booking
-    // exists (checked above), and any throw rolls the whole transaction back.
+    // The vehicle's lock must be taken AFTER the Ride lock above (order
+    // Ride -> Vehicle), so the vehicle is checked here, not in the updateMany.
+    // A ride that has a vehicle keeps the seats it was posted (and its fee was
+    // paid) with, even if the vehicle's capacity has since been changed and
+    // re-approved; only a ride with no vehicle takes its seats from the caller.
+    // Safe to reset seatsAvailable outright: no confirmed booking exists
+    // (checked above), and any throw rolls the whole transaction back.
+    const hadVehicle = ride.vehicle !== null;
     const vehicle = input.vehicleId
-      ? await assertVehicleCanServeRide(tx, driverId, input.vehicleId, input.totalSeats)
+      ? await assertVehicleCanServeRide(tx, driverId, input.vehicleId, hadVehicle ? undefined : input.totalSeats)
       : null;
-    const totalSeats = seatsFor(vehicle, input);
+    if (hadVehicle && input.totalSeats !== undefined && input.totalSeats !== ride.totalSeats) {
+      throw new ValidationError(
+        `totalSeats is fixed at ${ride.totalSeats} for this ride; leave it out or send ${ride.totalSeats}`,
+      );
+    }
+    const totalSeats = hadVehicle ? ride.totalSeats : seatsFor(vehicle, input);
     await tx.ride.update({ where: { id: rideId }, data: { totalSeats, seatsAvailable: totalSeats } });
     await replaceRoute(tx, rideId, input.stops, input.prices);
     if (vehicle) {
