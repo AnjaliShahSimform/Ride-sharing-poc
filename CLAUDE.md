@@ -160,7 +160,10 @@ current one with a 409 ("A ride's vehicle can't be changed. Cancel this ride and
 one."), because the driver's platform fee was paid for that vehicle's seats (see "Driver
 platform fee (UPI)"); the edit form shows the vehicle read-only and sends the ride's own id
 (the shared schema still requires it), and the rule applies with or without the fee flag.
-Seats therefore never change after creation. Only a ride with no vehicle — the
+The 409 only stops *switching* vehicles: an edit that re-sends the ride's own `vehicleId` still
+runs `assertVehicleCanServeRide`/`seatsFor` and rewrites `totalSeats`/`seatsAvailable` from that
+vehicle's *current* `seatCapacity`, so a capacity change on the vehicle can still change an
+existing ride's seats (a known fee loophole, see "Driver platform fee (UPI)" known limits). Only a ride with no vehicle — the
 verification flag off, i.e. the test suite — still takes `totalSeats` from the
 caller. On edit the seats are written *after* the vehicle check so the lock
 order stays Ride -> Vehicle.
@@ -400,7 +403,7 @@ boot, requests would hang or limiting would be disabled permanently.
 `/api-docs` exempt. There is a second **default, per user, for every
 authenticated write** (anything but GET/HEAD/OPTIONS): `writeLimiter`, 20 per
 minute, mounted once per router right after `requireAuth` (rides, bookings,
-vehicles, admin) — so a route needs no limiter of its own and a new route is
+vehicles, admin, ride-payments) — so a route needs no limiter of its own and a new route is
 covered automatically. (The auth router instead mounts it per route — `PATCH /me`
 and both verify-phone routes — after `requireAuthAllowUnverified`.) Per-route overrides are built with `createLimiter({
 windowMs, max, key })` and added to a route's middleware chain (`loginLimiter`,
@@ -603,7 +606,9 @@ lock still decides seat availability, so a stale entry can never cause an overbo
 
 - **Adding a new write path** that touches `Ride.status`, `seatsAvailable`,
   stops, prices, time or any booking's seats/stretch (or inserts a ride) must call
-  `invalidateSearchCacheAfter`/`invalidateSearchCache`, or search will serve
+  `invalidateSearchCacheAfter`/`invalidateSearchCache` (`settleCaptured` in
+  `payments.service.ts`, which creates the ride when a platform fee is paid, calls
+  `invalidateSearchCache` after its commit), or search will serve
   stale results for up to 60s. Bookings and ride writes done directly through
   Prisma (seed scripts, admin SQL) bypass it for the same reason. Vehicle writes
   don't change search results, so they don't call `invalidateSearchCache`.
@@ -866,7 +871,7 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   (Decimal arithmetic). The amount is **never taken from the client**; the rate and the
   amount are snapshotted on the row (`ratePerSeat`, `amount`, `seats`), so changing the env
   later rewrites no history. Fee depends on seats, not fare, so editing a ride's price or
-  route never changes it (and the vehicle can't change, see the edit rule below).
+  route never changes it (and a ride can't switch vehicle, see the edit rule in "Vehicles and admin verification" above).
 - **`RidePayment`** (one row per gateway order; `gatewayOrderId` unique, `gatewayPaymentId`
   unique nullable, `rideId` unique nullable FK to `Ride` with `SetNull`, `vehicleId` a plain
   column with no FK so a deleted vehicle never blocks or erases a money record, `payload`
@@ -875,8 +880,10 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   created, or the paid amount/currency differed); or `CREATED -> EXPIRED` (abandoned for 24
   h; an `EXPIRED` row that is paid later **still settles**, `markForRefund` accepts it too).
   `RIDE_CREATED`, `REFUND_PENDING` and `REFUNDED` are terminal for settlement (the
-  `SETTLED` set). Each transition writes an `AuditLog` row in the same transaction
-  (`RidePayment` entity: `CREATED`, `PAID`, `REFUND_REQUESTED` by `"system"`, `REFUNDED`).
+  `SETTLED` set). Four transitions write an `AuditLog` row in the same transaction
+  (`RidePayment` entity: `CREATED` and `PAID` with the driver's id as actor, even when the
+  webhook triggers `PAID`; `REFUND_REQUESTED` and `REFUNDED` with actor `"system"`).
+  `CREATED -> EXPIRED` is **not** audited: `sweepPayments` uses a bare `updateMany`.
 - **Endpoints** (`/api/ride-payments`, router-level `requireAuth` + `writeLimiter` +
   `requireRole("DRIVER")`; every read/verify is scoped by `driverId`, so someone else's
   payment is a 404, never revealing whether it exists): `GET /fee?vehicleId=` (quote
@@ -1013,7 +1020,16 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   driver. (6) Deferred, deliberately: a driver subscription (needs recurring UPI mandates,
   renewals and a lapsed state), rider coupons, a wallet, and a percentage-of-fare fee (it has
   an edit-the-price-after-paying loophole and is ambiguous with stopovers). The fee is per
-  seat of the approved vehicle, which cannot be gamed.
+  seat of the approved vehicle, which cannot be gamed by editing the price or route.
+  (7) **Capacity-change loophole:** the fee is paid for the vehicle's capacity at payment time,
+  but `editRide` re-reads the vehicle's *current* `seatCapacity`. Path: the driver edits the
+  vehicle's capacity (it goes back to `PENDING`), an admin re-approves it, and the driver
+  edits an existing ride with the same `vehicleId` (so no 409): the ride's `totalSeats` and
+  `seatsAvailable` follow the new capacity and no fee is charged for the difference. Needs an
+  owner decision (e.g. refuse edits when the capacity differs from the ride's snapshot seats).
+  (8) The webhook is mounted before `pinoHttp`, so gateway deliveries are not request-logged
+  (settlement errors still are). (9) `createPayment` calls the gateway before inserting the
+  row, so a failed insert leaves an orphan, unpaid gateway order (harmless: nobody pays it).
 - **Tests** (strict TDD, no exemption): unit `platformFee`, `payments` (gateway drivers,
   signatures), `periodicJob`, `prismaClient`; integration `payments`, `paymentsHttp` (402,
   ownership 404s, webhook signature, console `dev-pay`), `paymentSweep`,
