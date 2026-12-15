@@ -160,13 +160,15 @@ current one with a 409 ("A ride's vehicle can't be changed. Cancel this ride and
 one."), because the driver's platform fee was paid for that vehicle's seats (see "Driver
 platform fee (UPI)"); the edit form shows the vehicle read-only and sends the ride's own id
 (the shared schema still requires it), and the rule applies with or without the fee flag.
-The 409 only stops *switching* vehicles: an edit that re-sends the ride's own `vehicleId` still
-runs `assertVehicleCanServeRide`/`seatsFor` and rewrites `totalSeats`/`seatsAvailable` from that
-vehicle's *current* `seatCapacity`, so a capacity change on the vehicle can still change an
-existing ride's seats (a known fee loophole, see "Driver platform fee (UPI)" known limits). Only a ride with no vehicle — the
-verification flag off, i.e. the test suite — still takes `totalSeats` from the
-caller. On edit the seats are written *after* the vehicle check so the lock
-order stays Ride -> Vehicle.
+Seats therefore never change after creation, even if the vehicle's capacity is later changed
+and re-approved: **settlement pins the paid seats** (`settleCaptured` passes `totalSeats:
+<the payment's seats>` into `createRideWithin`, so a capacity that no longer matches is a 400
+business failure and the payment is refunded), and **`editRide` keeps a ride's own
+`totalSeats`** when it has a vehicle (it still runs `assertVehicleCanServeRide` for ownership and
+`APPROVED`, but reads no seats from the vehicle; a client-sent `totalSeats` must equal the
+ride's, else 400). Only a ride with no vehicle — the verification flag off, i.e. the test suite —
+still takes `totalSeats` from the caller. On edit the vehicle is checked *after* the Ride lock
+so the lock order stays Ride -> Vehicle.
 
 **Fare check.** The band applies to a **per-seat** price, for every pair of stops
 (see "Stopovers and per-seat pricing"): each pair's price must be plausible for that
@@ -915,7 +917,11 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   `createRideWithin` is the body of `createRide` factored out to run in the caller's
   transaction, and **re-validates everything at settlement time** (vehicle still the
   caller's and `APPROVED` (changing a vehicle's capacity resets it to `PENDING`, so a capacity
-  change after paying is caught here), a client-sent `totalSeats` still equal to the capacity,
+  change after paying is caught here), the paid seats still equal to the capacity
+  (`settleCaptured` passes `totalSeats: current.seats` into `createRideWithin`, so
+  `assertVehicleCanServeRide` throws a `ValidationError` -> refund even if an admin has
+  re-approved the vehicle with the new capacity; without this pin the ride would take the
+  vehicle's *current* capacity),
   departure still in the future via `rideInputFrom`; the stored payload is *not* re-run through `createRideSchema`,
   which would re-apply its transforms to already-transformed output). If it fails for a
   business reason, A **rolls back** and transaction B (`markForRefund`) re-locks the row,
@@ -1011,8 +1017,13 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   400 description text containing "fully refunded" (their docs give no error code), then lists
   `/payments/:id/refunds` for the existing refund id. Try a refund in test mode first.
 - **Known limits.** (1) A second *distinct* gateway payment captured on an order that is
-  already settled is ignored (money taken, nothing recorded: the webhook's `SETTLED` check
-  returns before looking at the payment id); rare, needs an owner decision (refund it?).
+  already settled (e.g. a UPI collect pending past the form's 2-minute poll, then the driver
+  pays again on the reused order) is **not refunded**: `settleCaptured`'s `SETTLED` branch
+  returns the settled view unchanged but, when the row's `gatewayPaymentId` differs from the
+  captured one, logs at error level ("needs a manual refund": `ridePaymentId`, `orderId`,
+  `gatewayPaymentId`, `duplicatePaymentId`, `amountPaise`, `status`), so someone must refund it
+  by hand in the gateway dashboard. Re-delivery of the *same* payment id logs nothing. Whether
+  to auto-refund it still needs an owner decision.
   (2) An amount-mismatch refund uses the **row's** amount, not the captured amount. (3) A
   refund that permanently fails is retried every 5 minutes forever, with only an error log.
   (4) No admin payments screen (payments are visible in the database and the audit log). (5)
@@ -1021,14 +1032,8 @@ Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md).
   renewals and a lapsed state), rider coupons, a wallet, and a percentage-of-fare fee (it has
   an edit-the-price-after-paying loophole and is ambiguous with stopovers). The fee is per
   seat of the approved vehicle, which cannot be gamed by editing the price or route.
-  (7) **Capacity-change loophole:** the fee is paid for the vehicle's capacity at payment time,
-  but `editRide` re-reads the vehicle's *current* `seatCapacity`. Path: the driver edits the
-  vehicle's capacity (it goes back to `PENDING`), an admin re-approves it, and the driver
-  edits an existing ride with the same `vehicleId` (so no 409): the ride's `totalSeats` and
-  `seatsAvailable` follow the new capacity and no fee is charged for the difference. Needs an
-  owner decision (e.g. refuse edits when the capacity differs from the ride's snapshot seats).
-  (8) The webhook is mounted before `pinoHttp`, so gateway deliveries are not request-logged
-  (settlement errors still are). (9) `createPayment` calls the gateway before inserting the
+  (7) The webhook is mounted before `pinoHttp`, so gateway deliveries are not request-logged
+  (settlement errors still are). (8) `createPayment` calls the gateway before inserting the
   row, so a failed insert leaves an orphan, unpaid gateway order (harmless: nobody pays it).
 - **Tests** (strict TDD, no exemption): unit `platformFee`, `payments` (gateway drivers,
   signatures), `periodicJob`, `prismaClient`; integration `payments`, `paymentsHttp` (402,
