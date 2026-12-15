@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md) — its original equal cost-split was replaced by fixed per-seat prices, see "Stopovers and per-seat pricing" below; the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend supports, stopovers included. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md). Stopovers and per-seat, per-pair pricing (up to three stopovers per ride, a driver-set price for every pair of stops, booking 1-8 seats between any two stops at a price fixed at booking time) is complete (backend and `web/`) per [2026-12-08-stopovers-per-seat-pricing-design.md](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md) and [its plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md). In-app notifications (a stored per-user inbox, a navbar bell and a live Server-Sent Events stream for the same six events that send emails) are complete (backend and `web/`) per [2026-12-09-in-app-notifications-sse-design.md](docs/superpowers/specs/2026-12-09-in-app-notifications-sse-design.md) and [its plan](docs/superpowers/plans/2026-12-09-in-app-notifications-sse.md); see "In-app notifications (inbox + SSE)".
+A scheduled ride-sharing / carpool-matching POC (BlaBlaCar-style, not Uber-style — no live GPS, no dispatch, no surge pricing). The authoritative design document is [docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md](docs/superpowers/specs/2026-09-26-ride-sharing-matching-design.md) — read it before making architectural changes; it documents the two hard requirements (indexed proximity+time matching, race-safe last-seat booking), the full data model, and what's explicitly out of scope. The doc's §9 "Delivery order" tracks module-by-module build sequence: Auth is complete; Rides is complete except `GET /:id`; Bookings is complete (race-safe seat booking, cancellation, contact visibility on confirmed match) per [2026-10-09-booking-module-design.md](docs/superpowers/specs/2026-10-09-booking-module-design.md) — its original equal cost-split was replaced by fixed per-seat prices, see "Stopovers and per-seat pricing" below; the `AuditLog` wiring is complete; the frontend (`web/`) is complete for everything the backend supports, stopovers included. The `ADMIN` role, previously schema-only, is now wired to a read-only `src/modules/admin/` module (see "Admin module" below). Vehicle verification (vehicles, RC/licence documents, admin review, vehicle linked to rides) is complete per [2026-10-14-vehicle-verification-design.md](docs/superpowers/specs/2026-10-14-vehicle-verification-design.md). Phone verification (SMS OTP at signup) is complete per [2026-10-15-phone-verification-design.md](docs/superpowers/specs/2026-10-15-phone-verification-design.md). Stopovers and per-seat, per-pair pricing (up to three stopovers per ride, a driver-set price for every pair of stops, booking 1-8 seats between any two stops at a price fixed at booking time) is complete (backend and `web/`) per [2026-12-08-stopovers-per-seat-pricing-design.md](docs/superpowers/specs/2026-12-08-stopovers-per-seat-pricing-design.md) and [its plan](docs/superpowers/plans/2026-12-08-stopovers-per-seat-pricing.md). In-app notifications (a stored per-user inbox, a navbar bell and a live Server-Sent Events stream for the same six events that send emails) are complete (backend and `web/`) per [2026-12-09-in-app-notifications-sse-design.md](docs/superpowers/specs/2026-12-09-in-app-notifications-sse-design.md) and [its plan](docs/superpowers/plans/2026-12-09-in-app-notifications-sse.md); see "In-app notifications (inbox + SSE)". The driver platform fee (a driver pays a per-seat fee by UPI, through Razorpay, before a ride is created; backend and `web/`) is complete per [2026-12-15-driver-platform-fee-design.md](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md); see "Driver platform fee (UPI)". Payments exist **only** for that fee: riders still pay drivers directly, outside the app, and the app never touches that money.
 
 ### Admin module
 
@@ -154,8 +154,13 @@ approves/rejects. A ride is posted with a `vehicleId`; `createRide`/`editRide`
 check inside their transaction that it is the caller's and `APPROVED`, set the
 ride's seats to the vehicle's `seatCapacity` (the seat count is **fixed by the
 vehicle**: a client-sent `totalSeats` is optional and must equal it, else 400;
-`seatsFor()` in `rides.service.ts`; switching vehicle on edit switches the
-seats), then write a `RideVehicle` snapshot. Only a ride with no vehicle — the
+`seatsFor()` in `rides.service.ts`), then write a `RideVehicle` snapshot. **A ride's vehicle
+cannot be changed by editing**: `editRide` answers a `vehicleId` that differs from the ride's
+current one with a 409 ("A ride's vehicle can't be changed. Cancel this ride and post a new
+one."), because the driver's platform fee was paid for that vehicle's seats (see "Driver
+platform fee (UPI)"); the edit form shows the vehicle read-only and sends the ride's own id
+(the shared schema still requires it), and the rule applies with or without the fee flag.
+Seats therefore never change after creation. Only a ride with no vehicle — the
 verification flag off, i.e. the test suite — still takes `totalSeats` from the
 caller. On edit the seats are written *after* the vehicle check so the lock
 order stays Ride -> Vehicle.
@@ -254,6 +259,23 @@ cd web && npm run build   # frontend production build
 ### The stray `DATABASE_URL` gotcha
 
 This machine has a `DATABASE_URL` exported somewhere in the environment (traced to a Claude Code shell snapshot, not a real profile file) pointing at the *other* project's Postgres container on port 5432; it has at times pointed at a hosted Neon URL; check with `env | grep DATABASE_URL` (mask the password) and use `env -u DATABASE_URL -u DIRECT_URL` for the seed. `src/config/env.ts` defends against this for the running app and for tests with `dotenv.config({ override: true })` — `.env` always wins there. **Raw `prisma` CLI commands are not covered** (Prisma's CLI does its own env loading and does not override an existing shell var), so `npx prisma migrate dev`, `migrate deploy`, `migrate status`, etc. run outside `npm run prisma:migrate` need `DATABASE_URL=postgresql://postgres:postgres@localhost:5433/ride_sharing?schema=public` prefixed explicitly or they will silently target the wrong database. The seed has the same problem: it loads dotenv *without* `override`, so the shell variable wins — to seed the local database run `env -u DATABASE_URL -u DIRECT_URL npm run db:seed` and check the `Seeding localhost:5433/ride_sharing` line it prints.
+
+**The app's Prisma client no longer depends on that.** `src/lib/prisma.ts` builds
+`new PrismaClient({ datasources: { db: { url: env.DATABASE_URL } } })` from the URL `env.ts`
+loaded from `.env`, explicitly, so it never falls back to a shell `DATABASE_URL` whatever order
+modules are imported in (`tests/unit/prismaClient.test.ts` pins this). Why: once, a test run
+reached the *hosted* database because the client was constructed before `env.ts` had overridden
+the shell variable, and the suite's `resetDb()` guard did not catch it: it checked
+`env.DATABASE_URL` (the `.env` value, local), not the URL the client was actually connected to.
+`prisma/seed.ts` is the exception: it still builds its own `new PrismaClient()` and loads dotenv
+without `override`, so the shell variable still wins there. The seed must keep its explicit
+local prefix (`env -u DATABASE_URL -u DIRECT_URL npm run db:seed`) and you must still read its
+`Seeding <host>/<db>` line.
+
+**A second checkout in a git worktree** needs its own `.env` and its own database (e.g.
+`ride_sharing_<branch>`, then `prisma migrate deploy` against it): the integration suite wipes
+whatever database it runs against (`.env` is untracked, so a worktree gets its own copy to edit,
+and `env.ts` makes that `.env`'s `DATABASE_URL`/`PORT` win over the shell).
 
 ### Two datasource URLs: `DATABASE_URL` vs `DIRECT_URL`
 
@@ -383,10 +405,14 @@ covered automatically. (The auth router instead mounts it per route — `PATCH /
 and both verify-phone routes — after `requireAuthAllowUnverified`.) Per-route overrides are built with `createLimiter({
 windowMs, max, key })` and added to a route's middleware chain (`loginLimiter`,
 `signupLimiter`, `refreshLimiter`, `otpLimiter` (10/min per user, on verify-phone
-and its resend), `bookingLimiter`, `searchLimiter`, `uploadLimiter`). A request
+and its resend), `bookingLimiter`, `searchLimiter`, `uploadLimiter`, `paymentLimiter`
+(10/min per user, only on `POST /api/ride-payments`, since each call opens a gateway order
+at a paid third party)). A request
 matching several is counted by each, so a route override can only *tighten* a
 default; to make a route looser, exempt it in that default's `skip`
-(`globalLimiter` or `writeLimiter`). `key: "user"`
+(`globalLimiter` or `writeLimiter`; `globalLimiter` already exempts `/health`, `/api-docs`
+and `/api/payments/webhook`, because every delivery comes from the gateway's few IPs and
+counting them could lock out real payment confirmations; the signature is that route's control). `key: "user"`
 keys by JWT subject and only works on routes mounted after `requireAuth`.
 `app.set("trust proxy", 1)` is required behind Render's proxy or every client
 shares one IP bucket. The integration suite logs in far more than the login
@@ -621,7 +647,7 @@ process when `RUN_WORKER_IN_PROCESS=true`, or by `worker.ts`.
 - **Matching is a real indexed query, not an in-memory filter.** `rides.service.ts`'s `searchRides` converts a search radius (km) into a lat/lng bounding box (`KM_PER_DEGREE_LAT = 111`, longitude delta scaled by `cos(latitude)`, built per radius by `boxAround`) and runs it against the **stops**: `RideStop` rows inside the pickup box (the `@@index([lat, lng])` on `RideStop`) whose ride is `SCHEDULED`, in the `departureTime` window and has some stop inside the drop box; see "Stopovers and per-seat pricing" for how a pair is then chosen. The design doc's §4 documents the PostGIS (`ST_DWithin` + GiST index) upgrade path for when bounding-box approximation stops being good enough; that migration is additive, not a redesign.
 - **The server chooses the search radius; the client no longer sends one.** `findMatchingRides` tries `SEARCH_RADIUS_STEPS_KM` = 10, 25, 50, 100 km in order and stops at the first step that has at least `MIN_RESULTS_TO_STOP` (5) rides *after* the date, `seats`, circular and per-stretch seat filters (the box is a square, so a stretch only matches if its haversine pickup and drop distances, from `lib/fare.ts`'s `distanceKm`, are both `<=` the radius; the last step returns whatever it has, possibly nothing). Each step fetches at most `CANDIDATE_LIMIT` (300) candidate stops, soonest ride first; the final list is ranked by the matched stretch's pickup + drop distance, then `departureTime`, capped at `MAX_SEARCH_RESULTS` (100). Every ride in the response carries `pickupDistanceKm` and `dropDistanceKm` (1 decimal) — those of the matched stretch — computed in memory after the query, never selected or stored on `Ride`. `seats` (integer 1..8, default 1, else 400) is the number of seats the stretch must have free on every leg, and is part of the cache key; a stray `radiusKm` is silently ignored (the schema is non-strict), never a 400.
 - The last-seat booking concurrency guarantee (design spec §5) is implemented, via the `Booking` model in `prisma/schema.prisma` — see "Bookings and the audit trail" below for how.
-- **Rides are India-only.** On the frontend, Photon's `bbox` (India's rectangle, `web/src/lib/indiaBounds.ts`) plus a `countrycode === "IN"` check in `web/src/lib/photon.ts` keep suggestions in India; on the backend `createRideSchema` / `searchRidesQuerySchema` reject coordinates outside `src/lib/indiaBounds.ts`'s bounding box with a 400 on `originLat`/`destLat`. The box is a coarse approximation (it admits slivers of neighbouring countries); a polygon check is the upgrade path. `createRideSchema` is shared by `POST /api/rides` and `PATCH /api/rides/:id`, so editing can't move a ride abroad.
+- **Rides are India-only.** On the frontend, Photon's `bbox` (India's rectangle, `web/src/lib/indiaBounds.ts`) plus a `countrycode === "IN"` check in `web/src/lib/photon.ts` keep suggestions in India; on the backend `createRideSchema` / `searchRidesQuerySchema` reject coordinates outside `src/lib/indiaBounds.ts`'s bounding box with a 400 on `originLat`/`destLat`. The box is a coarse approximation (it admits slivers of neighbouring countries); a polygon check is the upgrade path. `createRideSchema` is shared by `POST /api/ride-payments` (the real way to post a ride now, see "Driver platform fee (UPI)"), the direct `POST /api/rides` and `PATCH /api/rides/:id`, so neither paying for nor editing a ride can move it abroad.
 - **The search date is optional.** `earliestDeparture`/`latestDeparture` are each optional on `GET /api/rides/search`; with neither, it is a route-only search over every upcoming ride. `findMatchingRides` always clamps the lower bound to "now" (a ride stays `SCHEDULED` for hours after leaving but can't be booked, so departed rides are never listed) and returns at most 100 rides (nearest first, see above). `SearchRidesPage.tsx` takes one optional calendar date and, when set, expands it into the full local day (`${date}T00:00:00` → `${date}T23:59:59.999`); empty means it sends no date params. The cache key uses `""` for a missing bound, so route-only and dated searches never share an entry.
 - **Origin/destination are picked by name, not typed as raw lat/lng.** `web/src/components/LocationPicker.tsx` is a debounced (~400ms, min 3 characters) autocomplete against Photon (`photon.komoot.io`, komoot's OpenStreetMap geocoder — no API key, no signup, free, CORS `*`; replaced Nominatim, which isn't meant for search-as-you-type), called directly from the browser through `web/src/lib/photon.ts`. Labels are short ("Name, City, State"). Selecting a result fills the same lat/lng/label values the form always submitted; nothing on the backend changed. Chosen over Google Maps Places specifically because Google requires a billing account (credit card) to enable any Maps Platform API, which is unnecessary friction for this POC. The dropdown has explicit states (`Searching…`, `No places found`, `Couldn't reach the map service. Try again.`), superseded requests are aborted, typing clears the picked coordinates, and it is a keyboard-operable combobox (Arrow Up/Down, Enter selects only a highlighted option so Enter still submits the form otherwise, Escape and focus loss close the list). Two **opt-in props**, both on only for the search page: `showCurrentLocation` adds a "Use my location" button inside the field (browser geolocation; the picker owns it, the page has no geolocation code), and `showRecent` shows the last five picked places (`web/src/lib/recentPlaces.ts`, `localStorage` key `recentPlaces`, every access in try/catch, per-browser only) when the focused field is empty. PostRidePage uses the plain picker (neither opt-in prop); the edit-ride form (`EditRideForm.tsx`) does not use `LocationPicker` at all and still takes raw lat/lng text inputs.
 - **Search page layout** (`web/src/pages/SearchRidesPage.tsx`): one stacked card — "Leaving from" (current location + recents), "Going to" (recents), one row with the optional date and a Seats stepper (− / number / +, clamped 1..8, default 1, sent as `seats`), then a full-width Search button. There is no radius field (the server picks it). Results show "N rides · nearest first" and, per card, "{fromStop} → {toStop} · ₹{unitPrice} per seat · N seats left" (the matched stretch and its `seatsFree`, never the ride's whole-trip `seatsAvailable`), a muted "via …" line listing only the ride's stops between the matched ones, "Departs {origin} at {time}", and "X km from your pickup · Y km from your drop" when both distance fields are numbers. The Book button reads "Book {seats} seat(s) · ₹{unitPrice x seats}" from the Seats stepper and POSTs `{ seats, fromStopId, toStopId, expectedPrice: unitPrice }`; the total on the button is display arithmetic only (the server computes the real one), and any booking error (including a 409) is shown as returned and refetches the results. `web/src/lib/fare.ts`'s `formatPrice` shows whole rupees without decimals and paise with two ("₹760", "₹380.50"). My bookings, the driver's rider list and the admin ride-bookings panel show stretch, seats and price; My rides shows each ride's stop list ("A → B → C").
@@ -646,12 +672,15 @@ and it never changes.
   only `Ride.departureTime` (the origin's) exists. A `Booking` stores `seats`,
   `fromPosition`/`toPosition`, `fromLabel`/`toLabel` snapshots, `unitPrice` and `price`
   (`unitPrice` x `seats`); it deliberately does not point at a stop row.
-- **Posting and editing.** `POST /api/rides` and `PATCH /api/rides/:id` (same
-  `createRideSchema`) still take origin/destination fields, plus optional `stopovers`
+- **Posting and editing.** The ride body (`createRideSchema`, shared by `POST /api/ride-payments`,
+  `POST /api/rides` and `PATCH /api/rides/:id`) still takes origin/destination fields, plus optional `stopovers`
   (`[{label, lat, lng}]`, at most 3, driving order, India only, consecutive stops must
   differ) and `prices` (`[{fromPosition, toPosition, price}]`, a string price per pair,
   required exactly when there are stopovers). Without stopovers and without `prices` the
-  body is the old one: `estimatedCost` is the single 0 -> 1 price. With stopovers
+  body is the old one: `estimatedCost` is the single 0 -> 1 price. **While `REQUIRE_PLATFORM_FEE`
+  is on (the default) `POST /api/rides` itself answers 402 `PaymentRequiredError`**: a ride is
+  created only by the settlement of a paid `RidePayment`, through `createRideWithin`; the body
+  is validated by the same schema when the payment is started, not when the ride is created. With stopovers
   `estimatedCost` is optional and, if sent, must equal the 0 -> last price (else 400); the
   server stores that price. `checkPrices` (`src/lib/routePricing.ts`, pure, unit-tested)
   rejects a grid that is incomplete, has a duplicate or out-of-range pair, has a pair
@@ -814,6 +843,183 @@ created/cancelled) writes one `AuditLog` row
 change itself — never as a separate, unguarded write that could drift out of
 sync with what actually happened.
 
+### Driver platform fee (UPI)
+
+Design: [spec](docs/superpowers/specs/2026-12-15-driver-platform-fee-design.md). Code is
+`src/modules/payments/` (same four-file layout, plus `payments.webhook.ts` and
+`paymentSweep.job.ts`), `src/lib/payments.ts` (gateway), `src/lib/platformFee.ts`,
+`src/lib/periodicJob.ts`; frontend `web/src/lib/payments.ts` and `PostRidePage.tsx`.
+
+- **Money model.** Riders pay drivers directly, outside the app (cash or the driver's own
+  UPI); the app never touches that money. The only money through the gateway is the
+  **driver's platform fee, paid before the ride exists**. Pay first, create after: the driver
+  submits the ride form, `POST /api/ride-payments` validates it exactly as ride creation
+  would (same `createRideSchema`, own `APPROVED` vehicle) and stores the parsed body as the
+  row's `payload`; the ride is created only when the payment is confirmed. So no unpaid or
+  half-made ride ever exists, and no `RideStatus` value had to be added. The fee is
+  **non-refundable once the ride exists** (driver cancels, completes, auto-expires: nothing
+  comes back); a refund happens only for a payment whose ride could *not* be created.
+- **Fee.** `platformFee(seats, ratePerSeat)` = `seats x PLATFORM_FEE_PER_SEAT` as `Decimal`
+  (2 dp; the rate is the env *string*, never a float), `seats` = the vehicle's
+  `seatCapacity` (with no vehicle, only while `REQUIRE_APPROVED_VEHICLE` is off, the
+  request's `totalSeats`). `toPaise` converts to integer paise at the gateway edge only
+  (Decimal arithmetic). The amount is **never taken from the client**; the rate and the
+  amount are snapshotted on the row (`ratePerSeat`, `amount`, `seats`), so changing the env
+  later rewrites no history. Fee depends on seats, not fare, so editing a ride's price or
+  route never changes it (and the vehicle can't change, see the edit rule below).
+- **`RidePayment`** (one row per gateway order; `gatewayOrderId` unique, `gatewayPaymentId`
+  unique nullable, `rideId` unique nullable FK to `Ride` with `SetNull`, `vehicleId` a plain
+  column with no FK so a deleted vehicle never blocks or erases a money record, `payload`
+  nullable Json: null only for backfilled/seeded mock rows). Status (`RidePaymentStatus`):
+  `CREATED -> RIDE_CREATED`; or `CREATED -> REFUND_PENDING -> REFUNDED` (ride could not be
+  created, or the paid amount/currency differed); or `CREATED -> EXPIRED` (abandoned for 24
+  h; an `EXPIRED` row that is paid later **still settles**, `markForRefund` accepts it too).
+  `RIDE_CREATED`, `REFUND_PENDING` and `REFUNDED` are terminal for settlement (the
+  `SETTLED` set). Each transition writes an `AuditLog` row in the same transaction
+  (`RidePayment` entity: `CREATED`, `PAID`, `REFUND_REQUESTED` by `"system"`, `REFUNDED`).
+- **Endpoints** (`/api/ride-payments`, router-level `requireAuth` + `writeLimiter` +
+  `requireRole("DRIVER")`; every read/verify is scoped by `driverId`, so someone else's
+  payment is a 404, never revealing whether it exists): `GET /fee?vehicleId=` (quote
+  `{ seats, ratePerSeat, amount }`, for the form), `POST /` (also behind `paymentLimiter`;
+  returns the `PaymentView` with a `checkout` block: `driver`, `orderId`, `keyId`,
+  `amountPaise`, `currency`), `GET /:id` (status, polled by the form while a UPI collect
+  request is pending), `POST /:id/verify` (body `{ gatewayPaymentId, signature }`, strict),
+  `POST /:id/dev-pay` (below). Plus the unauthenticated `POST /api/payments/webhook`.
+  `checkout` is non-null only while the row is `CREATED`/`EXPIRED`.
+- **The webhook is the source of truth; `verify` is a faster path to the same result.**
+  `verifyPayment` trusts only a valid `HMAC-SHA256(orderId|paymentId)` with the key secret
+  over the row's *own* order id, and uses the row's amount (`checkAmount: false`: the
+  signature already binds the order). The webhook (`payment.captured` only; other signed
+  events are ignored, a signed event with an unusable payment entity is ignored with a warn)
+  checks the captured amount and currency against the row. **Mounting order in `src/app.ts`
+  matters:** the webhook route is registered after `globalLimiter`/`cookieParser` but
+  **before `express.json()`** with `express.raw({ type: "*/*", limit: "100kb" })`, because the
+  signature (`X-Razorpay-Signature`, HMAC over the exact raw bytes, `timingSafeEqual`) cannot
+  be checked on re-serialised JSON; being before `requireCsrfHeader` (the handler ends the
+  request) is what exempts it from the CSRF header the gateway cannot send; and
+  `globalLimiter`'s `skip` exempts `/api/payments/webhook` (see "Rate limiting"). It answers
+  200 for handled, ignored and unknown-order events, 400 for a bad/missing signature, and
+  **any other failure as 5xx so the gateway redelivers** (safe: settlement is idempotent).
+- **Settlement: `settleCaptured` in `payments.service.ts`, called by both paths, in two
+  transactions on purpose.** Transaction A (`lockPayment` = `SELECT ... FOR UPDATE` on the
+  `RidePayment` row, fresh read under it, already-`SETTLED` -> return unchanged; amount check;
+  `createRideWithin(tx, ...)` from `rides.service.ts`; mark `RIDE_CREATED` with `rideId`,
+  `gatewayPaymentId`, `paidAt`; audit `PAID`) creates the ride and marks it paid **together**.
+  `createRideWithin` is the body of `createRide` factored out to run in the caller's
+  transaction, and **re-validates everything at settlement time** (vehicle still the
+  caller's and `APPROVED` (changing a vehicle's capacity resets it to `PENDING`, so a capacity
+  change after paying is caught here), a client-sent `totalSeats` still equal to the capacity,
+  departure still in the future via `rideInputFrom`; the stored payload is *not* re-run through `createRideSchema`,
+  which would re-apply its transforms to already-transformed output). If it fails for a
+  business reason, A **rolls back** and transaction B (`markForRefund`) re-locks the row,
+  re-checks it is still `CREATED`/`EXPIRED` (a concurrent call may have settled it) and sets
+  `REFUND_PENDING` + `failureReason` + audit `REFUND_REQUESTED`. Why two: in Postgres an error
+  inside a transaction aborts it, so nothing more can be written in A; and a rolled-back ride
+  creation must **not** take the status change with it (the money was taken, the row must say
+  so). **Only `AppError`/`ZodError` count as a business failure.** Anything else (DB down,
+  a bug) is rethrown untouched, the row stays `CREATED`, `verify` returns 500 and the webhook
+  gets a 5xx and is redelivered; turning such an error into a refund would refund a payment
+  that could have been settled on retry. After a commit with a ride, `invalidateSearchCache()`
+  runs (the search-cache rule for any ride insert); the refund call happens after the
+  commits, never inside a transaction.
+- **Lock order is `RidePayment` -> `Ride` -> `Vehicle`** (it extends the Ride -> Booking and
+  Ride -> Vehicle orders): settlement locks the payment, then `createRideWithin` locks the
+  vehicle before inserting the new ride. Nothing locks a payment while holding a ride.
+  **Idempotency:** a webhook retry, or `verify` racing the webhook, is serialised by the
+  payment row lock; the second caller sees `SETTLED` and returns the same view. One payment
+  makes exactly one ride (`rideId` is unique too).
+- **Refunds** (`issueRefund`): only a `REFUND_PENDING` row with a `gatewayPaymentId`, in
+  full (`toPaise(row.amount)`), `idempotencyKey` = the row id, gateway call outside any
+  transaction, then a locked write of `REFUNDED` + `gatewayRefundId` (if a concurrent call
+  already wrote it, nothing happens). A gateway failure leaves `REFUND_PENDING` (logged); the
+  response to the driver still says the ride wasn't posted and is being refunded. **Never
+  after a ride exists:** nothing in the code refunds a `RIDE_CREATED` row.
+- **Sweep job** (`paymentSweep.job.ts`, built on the new generic `lib/periodicJob.ts`
+  `startPeriodicJob`: one run at once, then every 5 minutes; failures logged, the loop
+  continues; stop waits for an in-flight run; started/stopped by `src/background.ts` next to
+  the ride expiry job, so in the web process or `worker.ts`; Postgres-only, independent of the
+  broker). `sweepPayments`: `CREATED` rows older than 24 h -> `EXPIRED` (cosmetic, a late
+  payment still settles); `REFUND_PENDING` rows not updated for 60 s (younger ones may still
+  be in the hands of the request that made them) get `issueRefund` again.
+- **Gateway layer** (`src/lib/payments.ts`, shaped like `sms.ts`). `PaymentGateway`:
+  `createOrder`, `verifyCheckoutSignature`, `parseWebhook`, `refund`, `publicKeyId`.
+  `PAYMENT_DRIVER=console|razorpay` (default `console`). `razorpay` is plain `fetch` with
+  basic auth (no SDK), 10 s timeout, needs `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/
+  `RAZORPAY_WEBHOOK_SECRET` and `env.ts` refuses to boot without them (the webhook secret
+  should differ from the key secret). A gateway failure becomes a 502 `PaymentGatewayError`, cause
+  logged only. `console` keeps nothing (made-up `order_dev_...`/`rfnd_dev_...` ids) and signs
+  with public constants `CONSOLE_KEY_ID`/`CONSOLE_KEY_SECRET`/`CONSOLE_WEBHOOK_SECRET`, so
+  the integration tests and the dev form need no account; `server.ts` warns if it is used with
+  `NODE_ENV=production`. **`POST /api/ride-payments/:id/dev-pay`** signs the console checkout
+  server-side (`devPay`) and runs the ordinary `verifyPayment` path, so signature check and
+  settlement are the real ones; `devPayOnly` makes it a 404 unless the driver is `console`
+  **and** `NODE_ENV` is not `production`. The form shows its "Simulate payment (dev)" button
+  only for a console-driver checkout.
+- **Env vars and flags.** `REQUIRE_PLATFORM_FEE` (default on; the same pattern as
+  `REQUIRE_APPROVED_VEHICLE`: only `vitest.config.ts` sets it `false`, `server.ts` warns at boot
+  if off; **never off in production**). `PLATFORM_FEE_PER_SEAT` (rupees, decimal string with at
+  most 2 decimals, > 0, default `"10"`, a placeholder: **the real rate is the owner's to set**,
+  `render.yaml` prompts for it with `sync: false`). `PAYMENT_DRIVER`, `RAZORPAY_KEY_ID`,
+  `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` (`.env.example` and `render.yaml`, where the
+  driver is `razorpay`). `refuseWhenFeeRequired` (exported from `payments.routes.ts`, mounted on
+  `POST /api/rides` after `requireRole("DRIVER")` and before `validateBody`) throws 402
+  `PaymentRequiredError` while the flag is on, so no route creates a ride without payment;
+  cancel, complete, bookings and `PATCH` edit are unchanged. The one change to edit is the
+  vehicle rule (409 for a different vehicle, "Vehicles and admin verification"). Since the
+  suite runs with `REQUIRE_PLATFORM_FEE=false`, existing ride tests still post directly;
+  `paymentsHttp.test.ts` flips `env.REQUIRE_PLATFORM_FEE` in-process to test the 402.
+- **Frontend.** `PostRidePage` shows the fee for the chosen vehicle (`PlatformFeeNotice`, from
+  `fetchFeeQuote`: display only) and the button "Pay ... and post ride". Submit: `createRidePayment(body)`, then
+  `openCheckout` (loads `checkout.razorpay.com` on demand; on success calls
+  `verifyRidePayment`) or, for a console checkout, waits for the dev button. The result
+  decides what the driver sees: `RIDE_CREATED` -> My rides; `REFUND_PENDING`/`REFUNDED` -> a
+  notice with the failure reason and "being refunded"; `EXPIRED` -> try again; still `CREATED`
+  -> polls `GET /:id` every 3 s for up to 2 minutes ("Waiting for your UPI approval"). If the
+  driver closes Checkout the form stays filled and the **same payment is reused** while the
+  body is identical and the row is `CREATED`. **Double-submit guard:** `inFlight` is a `useRef`
+  twin of the `busy` state (`disabled` only applies after a re-render, so a fast second submit
+  would create a second payment); it is taken at submit and held *while Checkout is open*
+  (released only by `onDismiss`, or at the end of `settle` after a paid result), which is the
+  fix in the last frontend commit. `EditRideForm` shows the ride's vehicle read-only.
+- **Existing data.** Nothing had been released when this landed, and all existing rides were
+  mock data (owner's statement), so there is no deploy runbook. The migration
+  `20261215100000_add_ride_payments` backfills one mock `RIDE_CREATED` row for **every
+  existing ride of every status** (`gatewayOrderId` `mock_<rideId>`, no gateway payment id,
+  `payload` null, 10.00/seat as at the time of writing, `paidAt` = the ride's `createdAt`, the
+  vehicle from the `RideVehicle` snapshot). `prisma/seed.ts` does the same for each seeded
+  ride and deletes the demo drivers' payment rows *before* their rides (`rideId` is `SetNull`,
+  deleting rides first would orphan the rows). Rides made with the flag off (the test suite)
+  have no payment row; nothing depends on one existing.
+- **Going live checklist (not done; owner's).** (1) A verified Razorpay business account (KYC);
+  test mode works without one. (2) Register the webhook in the Razorpay dashboard:
+  `https://<api-host>/api/payments/webhook`, for payment events (the code acts on
+  `payment.captured`), with the secret you put in `RAZORPAY_WEBHOOK_SECRET`. (3) Keep
+  **auto-capture** on in the account (Account & Settings > Payments Capture): the design relies
+  on `payment.captured`, and orders are created with no capture flag. (4) Set
+  `PLATFORM_FEE_PER_SEAT` to the real rate. (5) **GST / tax treatment of the fee, and whether
+  a carpooling platform may charge it under the applicable law, are unchecked: someone
+  qualified must confirm before real money flows. This is NOT done.** (6) The Razorpay refund
+  behaviour in `src/lib/payments.ts` is **unverified against a live account**: the
+  `X-Refund-Idempotency` header, and the "already refunded" check, which matches Razorpay's
+  400 description text containing "fully refunded" (their docs give no error code), then lists
+  `/payments/:id/refunds` for the existing refund id. Try a refund in test mode first.
+- **Known limits.** (1) A second *distinct* gateway payment captured on an order that is
+  already settled is ignored (money taken, nothing recorded: the webhook's `SETTLED` check
+  returns before looking at the payment id); rare, needs an owner decision (refund it?).
+  (2) An amount-mismatch refund uses the **row's** amount, not the captured amount. (3) A
+  refund that permanently fails is retried every 5 minutes forever, with only an error log.
+  (4) No admin payments screen (payments are visible in the database and the audit log). (5)
+  Trying it end to end against Razorpay needs an account in test mode; locally use the console
+  driver. (6) Deferred, deliberately: a driver subscription (needs recurring UPI mandates,
+  renewals and a lapsed state), rider coupons, a wallet, and a percentage-of-fare fee (it has
+  an edit-the-price-after-paying loophole and is ambiguous with stopovers). The fee is per
+  seat of the approved vehicle, which cannot be gamed.
+- **Tests** (strict TDD, no exemption): unit `platformFee`, `payments` (gateway drivers,
+  signatures), `periodicJob`, `prismaClient`; integration `payments`, `paymentsHttp` (402,
+  ownership 404s, webhook signature, console `dev-pay`), `paymentSweep`,
+  `rideEditVehicle`, with shared helpers in `tests/integration/paymentFixtures.ts`; web:
+  `PostRidePage.test.tsx`, `PlatformFeeNotice.test.tsx`. `resetDb()` deletes `RidePayment` before users.
+
 ### Testing
 
 - **Running the integration suite empties the dev database** (`resetDb()` wipes every
@@ -848,7 +1054,10 @@ sync with what actually happened.
   documents to whatever `S3_*` points at (skipped if unset). The admin stays
   `admin@example.com` with the supplied password. Apart from the demo drivers' rides,
   vehicles and the bookings on those rides (including real riders'), and the audit rows
-  about them, nothing is deleted.
+  about them, nothing is deleted. The same run also deletes and rewrites those drivers'
+  `RidePayment` rows (a mock `RIDE_CREATED` row per ride, `gatewayOrderId` `mock_<rideId>`, at
+  a rate of 10 per seat), so on a hosted database the demo rides show as paid, with no
+  real money behind them.
 
   Operator warnings for a production run:
   - **Demo emails bounce.** Seeded `SCHEDULED` demo rides with confirmed demo riders are
@@ -869,6 +1078,12 @@ sync with what actually happened.
   - **"Local" means the hostname only.** A tunnel to a hosted database on `localhost`, or a
     stray shell `DATABASE_URL` pointing at another project's local Postgres, counts as local;
     read the `Seeding <host>/<db>` line the seed prints before trusting a run.
+- **Driver platform fee in tests.** `vitest.config.ts` sets `REQUIRE_PLATFORM_FEE=false`, so
+  the existing suite keeps posting rides with `POST /api/rides`; the payments tests use the
+  `console` gateway (no account) and `paymentsHttp.test.ts` turns the flag on in-process for the
+  402 case. New files are listed in "Driver platform fee (UPI)". The seed writes a mock paid
+  `RidePayment` for every ride ("Existing data" in that section), so a re-seed after the suite
+  restores them.
 - Integration tests (`tests/integration/*.test.ts`) hit a **real** Postgres via Supertest against the actual `app` — no mocking the database. Unit tests (`tests/unit/*.test.ts`) must never touch it.
 - The SSE stream test (`tests/integration/inboxStream.test.ts`) starts the app on a real HTTP server (`app.listen(0)`) because Supertest can't consume an endless response; `IN_APP_NOTIFICATIONS_ENABLED` stays on in `vitest.config.ts` while email is off (see "In-app notifications (inbox + SSE)").
 - `vitest.config.ts` sets `fileParallelism: false` because all integration test files share one database. Each integration file must clean up via the shared `resetDb()` helper in `tests/integration/testDb.ts`, which deletes rows in FK-safe order (children before parents) — extend that helper, not each test file's own `beforeEach`, whenever a new table gets a foreign key, or you'll get a cross-suite foreign-key-violation failure that only reproduces when the full suite runs in a particular order.

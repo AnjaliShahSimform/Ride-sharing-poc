@@ -1,6 +1,6 @@
 # Driver platform fee, paid by UPI before a ride goes live
 
-Date: 2026-12-15. Status: draft for approval.
+Date: 2026-12-15. Status: Implemented.
 
 ## Intent
 
